@@ -198,7 +198,7 @@ describe("ProductAlertService.notifySubscriber", () => {
   });
 });
 
-describe("ProductAlertService.deleteSubscription", () => {
+describe("ProductAlertService.cancelSubscription", () => {
   const buildDeleteService = (subscription: Record<string, unknown> | null) => {
     const repo = {
       findOne: jest.fn().mockResolvedValue(subscription),
@@ -227,7 +227,7 @@ describe("ProductAlertService.deleteSubscription", () => {
       status: "pending",
     });
 
-    const result = await service.deleteSubscription("pas_1");
+    const result = await service.cancelSubscription("pas_1");
 
     expect(repo.findOne).toHaveBeenCalledWith({ where: { id: "pas_1" } });
     expect(repo.save).toHaveBeenCalledTimes(1);
@@ -240,7 +240,7 @@ describe("ProductAlertService.deleteSubscription", () => {
       status: "notified",
     });
 
-    await expect(service.deleteSubscription("pas_1")).rejects.toMatchObject({
+    await expect(service.cancelSubscription("pas_1")).rejects.toMatchObject({
       type: "not_allowed",
     });
     expect(repo.save).not.toHaveBeenCalled();
@@ -249,7 +249,7 @@ describe("ProductAlertService.deleteSubscription", () => {
   it("rejects when the subscription does not exist", async () => {
     const { service } = buildDeleteService(null);
 
-    await expect(service.deleteSubscription("pas_x")).rejects.toMatchObject({
+    await expect(service.cancelSubscription("pas_x")).rejects.toMatchObject({
       type: "not_found",
     });
   });

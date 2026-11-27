@@ -501,10 +501,10 @@ class ProductAlertService extends TransactionBaseService {
   }
 
   /**
-   * Deletes a pending subscription from the admin. The row is kept as
+   * Cancels a pending subscription from the admin. The row is kept as
    * cancelled, so it leaves the active lists but its history survives.
    */
-  async deleteSubscription(
+  async cancelSubscription(
     subscriptionId: string,
   ): Promise<ProductAlertSubscription> {
     return this.atomicPhase_(async (manager) => {
@@ -548,8 +548,8 @@ class ProductAlertService extends TransactionBaseService {
   }
 
   /**
-   * List variants that have at least one active (pending) subscription,
-   * with product info and subscriber count.
+   * List variants that have at least one pending or notified subscription,
+   * with product info and pending and notified subscriber counts.
    */
   async listVariantsWithActiveSubscriptions(): Promise<
     ActiveSubscriptionVariant[]
