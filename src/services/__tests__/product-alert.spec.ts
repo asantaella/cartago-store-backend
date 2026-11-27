@@ -53,12 +53,14 @@ describe("ProductAlertService active subscriptions", () => {
       expect.objectContaining({
         variant_id: "variant_1",
         inventory_quantity: 0,
+        in_stock: false,
         pending_count: 3,
         notified_count: 2,
       }),
       expect.objectContaining({
         variant_id: "variant_deleted",
         inventory_quantity: null,
+        in_stock: false,
         pending_count: 0,
         notified_count: 1,
       }),

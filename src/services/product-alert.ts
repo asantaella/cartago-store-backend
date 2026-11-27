@@ -21,6 +21,7 @@ export interface ActiveSubscriptionVariant {
   sku: string | null;
   barcode: string | null;
   inventory_quantity: number | null;
+  in_stock: boolean;
   product_id: string | null;
   product_title: string | null;
   thumbnail: string | null;
@@ -28,6 +29,14 @@ export interface ActiveSubscriptionVariant {
   notified_count: number;
   last_subscribed_at: Date;
 }
+
+/**
+ * The single stock rule for product alerts: a variant with no units, or an
+ * unknown count (null), is out of stock. The admin UI reads the result as
+ * `in_stock` from the listing, so it never repeats this rule.
+ */
+export const isOutOfStockQuantity = (quantity: number | null): boolean =>
+  (quantity ?? 0) <= 0;
 
 export interface ActiveSubscriber {
   id: string;
@@ -81,7 +90,7 @@ class ProductAlertValidator {
   }
 
   isOutOfStock(variant: any): boolean {
-    return variant.inventory_quantity <= 0;
+    return isOutOfStockQuantity(variant.inventory_quantity);
   }
 }
 
@@ -575,13 +584,18 @@ class ProductAlertService extends TransactionBaseService {
       [ProductAlertStatus.PENDING, ProductAlertStatus.NOTIFIED],
     );
 
-    return rows.map((row) => ({
-      ...row,
-      inventory_quantity:
-        row.inventory_quantity === null ? null : Number(row.inventory_quantity),
-      pending_count: Number(row.pending_count),
-      notified_count: Number(row.notified_count),
-    }));
+    return rows.map((row) => {
+      const inventoryQuantity =
+        row.inventory_quantity === null ? null : Number(row.inventory_quantity);
+
+      return {
+        ...row,
+        inventory_quantity: inventoryQuantity,
+        in_stock: !isOutOfStockQuantity(inventoryQuantity),
+        pending_count: Number(row.pending_count),
+        notified_count: Number(row.notified_count),
+      };
+    });
   }
 
   /**
