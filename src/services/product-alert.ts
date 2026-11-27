@@ -449,6 +449,36 @@ class ProductAlertService extends TransactionBaseService {
   }
 
   /**
+   * Loads a subscription under a pessimistic row lock and checks it is pending.
+   * notifySubscriber and cancelSubscription both use it, so the pending rule
+   * and its messages live in one place. Must run inside a transaction.
+   */
+  private async findPendingForUpdate(
+    repoManager: ProductAlertRepositoryManager,
+    subscriptionId: string,
+  ): Promise<ProductAlertSubscription> {
+    const subscription = await repoManager.findOne(
+      { id: subscriptionId },
+      { lock: { mode: "pessimistic_write" } },
+    );
+    if (!subscription) {
+      throw new MedusaError(
+        MedusaError.Types.NOT_FOUND,
+        `Subscription ${subscriptionId} not found`,
+      );
+    }
+
+    if (subscription.status !== ProductAlertStatus.PENDING) {
+      throw new MedusaError(
+        MedusaError.Types.NOT_ALLOWED,
+        `Subscription ${subscriptionId} is not pending`,
+      );
+    }
+
+    return subscription;
+  }
+
+  /**
    * Manually sends the back-in-stock email to one pending subscriber whose
    * variant is in stock. The row is locked for the whole transaction, so a
    * concurrent request waits and then sees it as notified. The notified state
@@ -463,23 +493,10 @@ class ProductAlertService extends TransactionBaseService {
         manager.withRepository(this.productAlertSubscriptionRepository_),
       );
 
-      const subscription = await repoManager.findOne(
-        { id: subscriptionId },
-        { lock: { mode: "pessimistic_write" } },
+      const subscription = await this.findPendingForUpdate(
+        repoManager,
+        subscriptionId,
       );
-      if (!subscription) {
-        throw new MedusaError(
-          MedusaError.Types.NOT_FOUND,
-          `Subscription ${subscriptionId} not found`,
-        );
-      }
-
-      if (subscription.status !== ProductAlertStatus.PENDING) {
-        throw new MedusaError(
-          MedusaError.Types.NOT_ALLOWED,
-          `Subscription ${subscriptionId} is not pending`,
-        );
-      }
 
       const variantProduct = await this.validator.validateVariant(
         subscription.variant_id,
@@ -523,23 +540,10 @@ class ProductAlertService extends TransactionBaseService {
         manager.withRepository(this.productAlertSubscriptionRepository_),
       );
 
-      const subscription = await repoManager.findOne(
-        { id: subscriptionId },
-        { lock: { mode: "pessimistic_write" } },
+      const subscription = await this.findPendingForUpdate(
+        repoManager,
+        subscriptionId,
       );
-      if (!subscription) {
-        throw new MedusaError(
-          MedusaError.Types.NOT_FOUND,
-          `Subscription ${subscriptionId} not found`,
-        );
-      }
-
-      if (subscription.status !== ProductAlertStatus.PENDING) {
-        throw new MedusaError(
-          MedusaError.Types.NOT_ALLOWED,
-          `Subscription ${subscriptionId} is not pending`,
-        );
-      }
 
       subscription.status = ProductAlertStatus.CANCELLED;
       return repoManager.save(subscription);
