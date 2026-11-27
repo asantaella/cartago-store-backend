@@ -93,8 +93,11 @@ class ProductAlertRepositoryManager {
     this.repository = repository;
   }
 
-  async findOne(where: any): Promise<ProductAlertSubscription | null> {
-    return this.repository.findOne({ where });
+  async findOne(
+    where: any,
+    options: { lock?: { mode: "pessimistic_write" } } = {},
+  ): Promise<ProductAlertSubscription | null> {
+    return this.repository.findOne({ where, ...options });
   }
 
   async find(where: any, order?: any): Promise<ProductAlertSubscription[]> {
@@ -438,8 +441,10 @@ class ProductAlertService extends TransactionBaseService {
 
   /**
    * Manually sends the back-in-stock email to one pending subscriber whose
-   * variant is in stock. The subscription is marked as notified only after the
-   * email is sent, so a failed send can be retried.
+   * variant is in stock. The row is locked for the whole transaction, so a
+   * concurrent request waits and then sees it as notified. The notified state
+   * is saved before the email is sent; if the send fails, the transaction
+   * rolls the state back so a retry can send it again.
    */
   async notifySubscriber(
     subscriptionId: string,
@@ -449,7 +454,10 @@ class ProductAlertService extends TransactionBaseService {
         manager.withRepository(this.productAlertSubscriptionRepository_),
       );
 
-      const subscription = await repoManager.findOne({ id: subscriptionId });
+      const subscription = await repoManager.findOne(
+        { id: subscriptionId },
+        { lock: { mode: "pessimistic_write" } },
+      );
       if (!subscription) {
         throw new MedusaError(
           MedusaError.Types.NOT_FOUND,
@@ -482,16 +490,13 @@ class ProductAlertService extends TransactionBaseService {
         );
       }
 
-      await this.notifier.sendEmailCustomer(
-        subscription,
-        variant,
-        product,
-        subscription.variant_id,
-      );
-
       subscription.status = ProductAlertStatus.NOTIFIED;
       subscription.notified_at = new Date();
-      return repoManager.save(subscription);
+      const notified = await repoManager.save(subscription);
+
+      await this.notifier.sendEmailCustomer(subscription, variant, product);
+
+      return notified;
     });
   }
 

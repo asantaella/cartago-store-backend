@@ -16,8 +16,8 @@ class ProductAlertStockEmailNotification extends AbstractBrevoEmailNotification 
     subscription: ProductAlertSubscription,
     variant: any,
     product: any,
-    variantId: string,
   ): Promise<void> {
+    const variantId: string = variant.id;
     const variantTitle =
       variant.title !== "Default Title" ? `${variant.title}` : product.title;
     const imageUrl = product.thumbnail || product.images?.[0]?.url;
@@ -183,7 +183,7 @@ class ProductAlertStockEmailNotification extends AbstractBrevoEmailNotification 
         nextIndex += 1;
 
         try {
-          await this.sendEmailCustomer(subscription, variant, product, variantId);
+          await this.sendEmailCustomer(subscription, variant, product);
           sentIds.push(subscription.id);
         } catch (error) {
           failedIds.push(subscription.id);

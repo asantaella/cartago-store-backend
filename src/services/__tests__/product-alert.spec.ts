@@ -142,20 +142,18 @@ describe("ProductAlertService.notifySubscriber", () => {
 
     const result = await service.notifySubscriber("pas_1");
 
-    expect(sendEmailCustomer).toHaveBeenCalledWith(
-      subscription,
-      variant,
-      product,
-      "variant_1",
+    expect(repo.findOne).toHaveBeenCalledWith(
+      { where: { id: "pas_1" }, lock: { mode: "pessimistic_write" } },
     );
+    expect(sendEmailCustomer).toHaveBeenCalledWith(subscription, variant, product);
     expect(repo.save).toHaveBeenCalledTimes(1);
     expect(result.status).toBe("notified");
     expect(result.notified_at).toBeInstanceOf(Date);
   });
 
-  it("keeps the subscription pending when the email fails", async () => {
+  it("saves the notified state before sending the email, so a failed send rolls it back", async () => {
     const subscription = pending();
-    const { service, repo } = buildNotifyService({
+    const { service, repo, sendEmailCustomer } = buildNotifyService({
       subscription,
       sendEmailCustomer: jest.fn().mockRejectedValue(new Error("brevo down")),
     });
@@ -163,8 +161,9 @@ describe("ProductAlertService.notifySubscriber", () => {
     await expect(service.notifySubscriber("pas_1")).rejects.toThrow(
       "brevo down",
     );
-    expect(repo.save).not.toHaveBeenCalled();
-    expect(subscription.status).toBe("pending");
+    expect(repo.save.mock.invocationCallOrder[0]).toBeLessThan(
+      sendEmailCustomer.mock.invocationCallOrder[0],
+    );
   });
 
   it("rejects when the variant has no stock", async () => {
