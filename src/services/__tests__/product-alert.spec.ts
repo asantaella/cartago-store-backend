@@ -86,6 +86,15 @@ describe("ProductAlertService active subscriptions", () => {
       expect.stringContaining("WHERE s.variant_id = $1"),
       ["variant_1", "pending", "notified"],
     );
+    // One customer per subscriber: the lateral join is limited to one row.
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining("LEFT JOIN LATERAL"),
+      expect.anything(),
+    );
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining("LIMIT 1"),
+      expect.anything(),
+    );
     expect(result).toEqual([subscriber]);
   });
 });

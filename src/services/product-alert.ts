@@ -624,10 +624,15 @@ class ProductAlertService extends TransactionBaseService {
               c.first_name,
               c.last_name
          FROM product_alert_subscription s
-         LEFT JOIN customer c
-           ON c.email = s.email
-          AND c.has_account = true
-          AND c.deleted_at IS NULL
+         LEFT JOIN LATERAL (
+           SELECT c.id, c.first_name, c.last_name
+             FROM customer c
+            WHERE c.email = s.email
+              AND c.has_account = true
+              AND c.deleted_at IS NULL
+            ORDER BY c.created_at ASC
+            LIMIT 1
+         ) c ON true
         WHERE s.variant_id = $1
           AND s.status IN ($2, $3)
         ORDER BY s.created_at DESC`,
