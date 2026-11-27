@@ -512,6 +512,8 @@ class ProductAlertService extends TransactionBaseService {
   /**
    * Cancels a pending subscription from the admin. The row is kept as
    * cancelled, so it leaves the active lists but its history survives.
+   * The row is locked like notifySubscriber, so a cancel and a notify on the
+   * same subscription run one after the other and the pending check holds.
    */
   async cancelSubscription(
     subscriptionId: string,
@@ -521,7 +523,10 @@ class ProductAlertService extends TransactionBaseService {
         manager.withRepository(this.productAlertSubscriptionRepository_),
       );
 
-      const subscription = await repoManager.findOne({ id: subscriptionId });
+      const subscription = await repoManager.findOne(
+        { id: subscriptionId },
+        { lock: { mode: "pessimistic_write" } },
+      );
       if (!subscription) {
         throw new MedusaError(
           MedusaError.Types.NOT_FOUND,

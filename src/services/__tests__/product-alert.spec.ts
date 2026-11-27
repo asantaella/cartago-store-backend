@@ -231,7 +231,9 @@ describe("ProductAlertService.cancelSubscription", () => {
 
     const result = await service.cancelSubscription("pas_1");
 
-    expect(repo.findOne).toHaveBeenCalledWith({ where: { id: "pas_1" } });
+    expect(repo.findOne).toHaveBeenCalledWith(
+      { where: { id: "pas_1" }, lock: { mode: "pessimistic_write" } },
+    );
     expect(repo.save).toHaveBeenCalledTimes(1);
     expect(result.status).toBe("cancelled");
   });
