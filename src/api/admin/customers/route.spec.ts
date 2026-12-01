@@ -50,6 +50,33 @@ describe("GET /admin/customers", () => {
     );
   });
 
+  it.each([
+    ["true", true],
+    ["false", false],
+  ])("filters customers by in_warning_list=%s", async (raw, parsed) => {
+    const { req, customerRepository } = makeRequest({
+      in_warning_list: raw,
+      offset: "0",
+      limit: "15",
+    });
+    const res = makeResponse();
+
+    await GET(req, res);
+
+    expect(customerRepository.find).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ in_warning_list: parsed }),
+      }),
+    );
+  });
+
+  it("rejects invalid warning list filter values", async () => {
+    const { req } = makeRequest({ in_warning_list: "sometimes" });
+    const res = makeResponse();
+
+    await expect(GET(req, res)).rejects.toMatchObject({ type: "invalid_data" });
+  });
+
   it("normalizes accents when searching customer names", async () => {
     const searchText = "Ortuño".normalize("NFD");
     const { req, customerRepository } = makeRequest({ q: searchText });

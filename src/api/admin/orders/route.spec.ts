@@ -34,6 +34,8 @@ const makeRequest = (query: Record<string, unknown>) => {
       },
     } as any,
     orderRepository,
+    orderService,
+    customerRepository,
   };
 };
 
@@ -82,4 +84,36 @@ describe("GET /admin/orders", () => {
       expect(predicate.getSql("name")).toContain(`:${Object.keys(predicate.objectLiteralParameters)[0]}`);
     });
   });
+
+  it.each([
+    ["true", [{ id: "cust_rival", email: "rival@example.com" }], true],
+    ["false", [], false],
+  ])(
+    "always returns customer_in_warning_list (%s)",
+    async (_label, warningCustomers, expected) => {
+      const { req, orderRepository, orderService, customerRepository } =
+        makeRequest({});
+      orderRepository.find.mockResolvedValue([{ id: "order_1" }]);
+      orderRepository.count.mockResolvedValue(1);
+      orderService.retrieveWithTotals.mockResolvedValue({
+        id: "order_1",
+        email: "rival@example.com",
+        total: 100,
+        items: [],
+        shipping_methods: [],
+        payments: [],
+        refunds: [],
+      });
+      customerRepository.find.mockImplementation(async ({ where }: any) =>
+        where.in_warning_list === true ? warningCustomers : [],
+      );
+      const res = makeResponse();
+
+      await GET(req, res);
+
+      const body = res.json.mock.calls[0][0];
+      expect(body.orders[0].customer_in_warning_list).toBe(expected);
+      expect(body.orders[0].customer_in_black_list).toBe(false);
+    },
+  );
 });
