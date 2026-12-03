@@ -3,7 +3,7 @@ import {
   ProductVariantService,
   ProductService,
 } from "@medusajs/medusa";
-import { generateEntityId } from "@medusajs/utils";
+import { generateEntityId, MedusaError } from "@medusajs/utils";
 import {
   ProductAlertSubscription,
   ProductAlertStatus,
@@ -21,6 +21,7 @@ export interface ActiveSubscriptionVariant {
   sku: string | null;
   barcode: string | null;
   inventory_quantity: number | null;
+  in_stock: boolean;
   product_id: string | null;
   product_title: string | null;
   thumbnail: string | null;
@@ -28,6 +29,14 @@ export interface ActiveSubscriptionVariant {
   notified_count: number;
   last_subscribed_at: Date;
 }
+
+/**
+ * The single stock rule for product alerts: a variant with no units, or an
+ * unknown count (null), is out of stock. The admin UI reads the result as
+ * `in_stock` from the listing, so it never repeats this rule.
+ */
+export const isOutOfStockQuantity = (quantity: number | null): boolean =>
+  (quantity ?? 0) <= 0;
 
 export interface ActiveSubscriber {
   id: string;
@@ -81,7 +90,7 @@ class ProductAlertValidator {
   }
 
   isOutOfStock(variant: any): boolean {
-    return variant.inventory_quantity <= 0;
+    return isOutOfStockQuantity(variant.inventory_quantity);
   }
 }
 
@@ -93,8 +102,11 @@ class ProductAlertRepositoryManager {
     this.repository = repository;
   }
 
-  async findOne(where: any): Promise<ProductAlertSubscription | null> {
-    return this.repository.findOne({ where });
+  async findOne(
+    where: any,
+    options: { lock?: { mode: "pessimistic_write" } } = {},
+  ): Promise<ProductAlertSubscription | null> {
+    return this.repository.findOne({ where, ...options });
   }
 
   async find(where: any, order?: any): Promise<ProductAlertSubscription[]> {
@@ -437,6 +449,108 @@ class ProductAlertService extends TransactionBaseService {
   }
 
   /**
+   * Loads a subscription under a pessimistic row lock and checks it is pending.
+   * notifySubscriber and cancelSubscription both use it, so the pending rule
+   * and its messages live in one place. Must run inside a transaction.
+   */
+  private async findPendingForUpdate(
+    repoManager: ProductAlertRepositoryManager,
+    subscriptionId: string,
+  ): Promise<ProductAlertSubscription> {
+    const subscription = await repoManager.findOne(
+      { id: subscriptionId },
+      { lock: { mode: "pessimistic_write" } },
+    );
+    if (!subscription) {
+      throw new MedusaError(
+        MedusaError.Types.NOT_FOUND,
+        `Subscription ${subscriptionId} not found`,
+      );
+    }
+
+    if (subscription.status !== ProductAlertStatus.PENDING) {
+      throw new MedusaError(
+        MedusaError.Types.NOT_ALLOWED,
+        `Subscription ${subscriptionId} is not pending`,
+      );
+    }
+
+    return subscription;
+  }
+
+  /**
+   * Manually sends the back-in-stock email to one pending subscriber whose
+   * variant is in stock. The row is locked for the whole transaction, so a
+   * concurrent request waits and then sees it as notified. The notified state
+   * is saved before the email is sent; if the send fails, the transaction
+   * rolls the state back so a retry can send it again.
+   */
+  async notifySubscriber(
+    subscriptionId: string,
+  ): Promise<ProductAlertSubscription> {
+    return this.atomicPhase_(async (manager) => {
+      const repoManager = new ProductAlertRepositoryManager(
+        manager.withRepository(this.productAlertSubscriptionRepository_),
+      );
+
+      const subscription = await this.findPendingForUpdate(
+        repoManager,
+        subscriptionId,
+      );
+
+      const variantProduct = await this.validator.validateVariant(
+        subscription.variant_id,
+      );
+      if (!variantProduct) {
+        throw new MedusaError(
+          MedusaError.Types.NOT_FOUND,
+          `Variant ${subscription.variant_id} not found`,
+        );
+      }
+
+      const { variant, product } = variantProduct;
+      if (this.validator.isOutOfStock(variant)) {
+        throw new MedusaError(
+          MedusaError.Types.NOT_ALLOWED,
+          `Variant ${subscription.variant_id} is out of stock`,
+        );
+      }
+
+      subscription.status = ProductAlertStatus.NOTIFIED;
+      subscription.notified_at = new Date();
+      const notified = await repoManager.save(subscription);
+
+      await this.notifier.sendEmailCustomer(subscription, variant, product);
+
+      return notified;
+    });
+  }
+
+  /**
+   * Cancels a pending subscription from the admin. The row is kept as
+   * cancelled, so it leaves the active lists but its history survives.
+   * The row is locked like notifySubscriber, so a cancel and a notify on the
+   * same subscription run one after the other and the pending check holds.
+   */
+  async cancelSubscription(
+    subscriptionId: string,
+  ): Promise<ProductAlertSubscription> {
+    return this.atomicPhase_(async (manager) => {
+      const repoManager = new ProductAlertRepositoryManager(
+        manager.withRepository(this.productAlertSubscriptionRepository_),
+      );
+
+      const subscription = await this.findPendingForUpdate(
+        repoManager,
+        subscriptionId,
+      );
+
+      subscription.status = ProductAlertStatus.CANCELLED;
+      return repoManager.save(subscription);
+    });
+  }
+
+  /**
    * Get all subscriptions for an email
    */
   async listByEmail(email: string): Promise<ProductAlertSubscription[]> {
@@ -452,45 +566,73 @@ class ProductAlertService extends TransactionBaseService {
   }
 
   /**
-   * List variants that have at least one active (pending) subscription,
-   * with product info and subscriber count.
+  /**
+   * One page of variants that have at least one active (pending or notified)
+   * subscription, with product info and per-status counts. `count` is the
+   * total number of such variants, across all pages.
    */
-  async listVariantsWithActiveSubscriptions(): Promise<
-    ActiveSubscriptionVariant[]
-  > {
-    const rows = await this.activeManager_.query(
-      `SELECT s.variant_id,
-              v.title AS variant_title,
-              v.sku,
-              v.barcode,
-              v.inventory_quantity,
-              p.id AS product_id,
-              p.title AS product_title,
-              p.thumbnail,
-              COUNT(s.id) FILTER (WHERE s.status = $1) AS pending_count,
-              COUNT(s.id) FILTER (WHERE s.status = $2) AS notified_count,
-              MAX(s.created_at) AS last_subscribed_at
-         FROM product_alert_subscription s
-         LEFT JOIN product_variant v ON v.id = s.variant_id
-         LEFT JOIN product p ON p.id = v.product_id
-        WHERE s.status IN ($1, $2)
-        GROUP BY s.variant_id, v.id, p.id
-        ORDER BY last_subscribed_at DESC`,
-      [ProductAlertStatus.PENDING, ProductAlertStatus.NOTIFIED],
-    );
+  async listVariantsWithActiveSubscriptions({
+    limit,
+    offset,
+  }: {
+    limit: number;
+    offset: number;
+  }): Promise<{ variants: ActiveSubscriptionVariant[]; count: number }> {
+    const statuses = [ProductAlertStatus.PENDING, ProductAlertStatus.NOTIFIED];
 
-    return rows.map((row) => ({
-      ...row,
-      inventory_quantity:
-        row.inventory_quantity === null ? null : Number(row.inventory_quantity),
-      pending_count: Number(row.pending_count),
-      notified_count: Number(row.notified_count),
-    }));
+    const [rows, countRows] = await Promise.all([
+      this.activeManager_.query(
+        `SELECT s.variant_id,
+                v.title AS variant_title,
+                v.sku,
+                v.barcode,
+                v.inventory_quantity,
+                p.id AS product_id,
+                p.title AS product_title,
+                p.thumbnail,
+                COUNT(s.id) FILTER (WHERE s.status = $1) AS pending_count,
+                COUNT(s.id) FILTER (WHERE s.status = $2) AS notified_count,
+                MAX(s.created_at) AS last_subscribed_at
+           FROM product_alert_subscription s
+           LEFT JOIN product_variant v ON v.id = s.variant_id
+           LEFT JOIN product p ON p.id = v.product_id
+          WHERE s.status IN ($1, $2)
+          GROUP BY s.variant_id, v.id, p.id
+          ORDER BY last_subscribed_at DESC, s.variant_id ASC
+          LIMIT $3 OFFSET $4`,
+        [...statuses, limit, offset],
+      ),
+      this.activeManager_.query(
+        `SELECT COUNT(DISTINCT s.variant_id) AS count
+           FROM product_alert_subscription s
+          WHERE s.status IN ($1, $2)`,
+        statuses,
+      ),
+    ]);
+
+    return {
+      variants: rows.map((row) => {
+        const inventoryQuantity =
+          row.inventory_quantity === null
+            ? null
+            : Number(row.inventory_quantity);
+
+        return {
+          ...row,
+          inventory_quantity: inventoryQuantity,
+          in_stock: !isOutOfStockQuantity(inventoryQuantity),
+          pending_count: Number(row.pending_count),
+          notified_count: Number(row.notified_count),
+        };
+      }),
+      count: Number(countRows[0]?.count ?? 0),
+    };
   }
 
   /**
-   * List pending and notified subscribers of a variant, with the matching
-   * registered customer when one exists.
+   * List pending and notified subscribers of a variant. Each subscription
+   * appears once: the customer matching its email is a registered account when
+   * one exists, otherwise a guest customer record, otherwise none.
    */
   async listActiveSubscribers(
     variantId: string,
@@ -505,10 +647,14 @@ class ProductAlertService extends TransactionBaseService {
               c.first_name,
               c.last_name
          FROM product_alert_subscription s
-         LEFT JOIN customer c
-           ON c.email = s.email
-          AND c.has_account = true
-          AND c.deleted_at IS NULL
+         LEFT JOIN LATERAL (
+           SELECT cu.id, cu.first_name, cu.last_name
+             FROM customer cu
+            WHERE cu.email = s.email
+              AND cu.deleted_at IS NULL
+            ORDER BY cu.has_account DESC, cu.created_at ASC
+            LIMIT 1
+         ) c ON true
         WHERE s.variant_id = $1
           AND s.status IN ($2, $3)
         ORDER BY s.created_at DESC`,
