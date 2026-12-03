@@ -3,7 +3,7 @@ import {
   ProductVariantService,
   ProductService,
 } from "@medusajs/medusa";
-import { generateEntityId } from "@medusajs/utils";
+import { generateEntityId, MedusaError } from "@medusajs/utils";
 import {
   ProductAlertSubscription,
   ProductAlertStatus,
@@ -434,6 +434,97 @@ class ProductAlertService extends TransactionBaseService {
     console.log(
       `[ProductAlertService] Marked ${sentSubscriptions.length}/${pendingSubscriptions.length} subscriptions as notified for variant ${variantId}`,
     );
+  }
+
+  /**
+   * Manually sends the back-in-stock email to one pending subscriber whose
+   * variant is in stock. The subscription is marked as notified only after the
+   * email is sent, so a failed send can be retried.
+   */
+  async notifySubscriber(
+    subscriptionId: string,
+  ): Promise<ProductAlertSubscription> {
+    return this.atomicPhase_(async (manager) => {
+      const repoManager = new ProductAlertRepositoryManager(
+        manager.withRepository(this.productAlertSubscriptionRepository_),
+      );
+
+      const subscription = await repoManager.findOne({ id: subscriptionId });
+      if (!subscription) {
+        throw new MedusaError(
+          MedusaError.Types.NOT_FOUND,
+          `Subscription ${subscriptionId} not found`,
+        );
+      }
+
+      if (subscription.status !== ProductAlertStatus.PENDING) {
+        throw new MedusaError(
+          MedusaError.Types.NOT_ALLOWED,
+          `Subscription ${subscriptionId} is not pending`,
+        );
+      }
+
+      const variantProduct = await this.validator.validateVariant(
+        subscription.variant_id,
+      );
+      if (!variantProduct) {
+        throw new MedusaError(
+          MedusaError.Types.NOT_FOUND,
+          `Variant ${subscription.variant_id} not found`,
+        );
+      }
+
+      const { variant, product } = variantProduct;
+      if (this.validator.isOutOfStock(variant)) {
+        throw new MedusaError(
+          MedusaError.Types.NOT_ALLOWED,
+          `Variant ${subscription.variant_id} is out of stock`,
+        );
+      }
+
+      await this.notifier.sendEmailCustomer(
+        subscription,
+        variant,
+        product,
+        subscription.variant_id,
+      );
+
+      subscription.status = ProductAlertStatus.NOTIFIED;
+      subscription.notified_at = new Date();
+      return repoManager.save(subscription);
+    });
+  }
+
+  /**
+   * Deletes a pending subscription from the admin. The row is kept as
+   * cancelled, so it leaves the active lists but its history survives.
+   */
+  async deleteSubscription(
+    subscriptionId: string,
+  ): Promise<ProductAlertSubscription> {
+    return this.atomicPhase_(async (manager) => {
+      const repoManager = new ProductAlertRepositoryManager(
+        manager.withRepository(this.productAlertSubscriptionRepository_),
+      );
+
+      const subscription = await repoManager.findOne({ id: subscriptionId });
+      if (!subscription) {
+        throw new MedusaError(
+          MedusaError.Types.NOT_FOUND,
+          `Subscription ${subscriptionId} not found`,
+        );
+      }
+
+      if (subscription.status !== ProductAlertStatus.PENDING) {
+        throw new MedusaError(
+          MedusaError.Types.NOT_ALLOWED,
+          `Subscription ${subscriptionId} is not pending`,
+        );
+      }
+
+      subscription.status = ProductAlertStatus.CANCELLED;
+      return repoManager.save(subscription);
+    });
   }
 
   /**
