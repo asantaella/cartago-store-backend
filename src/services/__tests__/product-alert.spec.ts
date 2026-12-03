@@ -16,7 +16,9 @@ const buildService = (query: jest.Mock) =>
 describe("ProductAlertService active subscriptions", () => {
   it("lists variants with pending or notified subscriptions and casts numeric columns", async () => {
     const lastSubscribedAt = new Date("2026-11-20T10:00:00Z");
-    const query = jest.fn().mockResolvedValue([
+    const query = jest
+      .fn()
+      .mockResolvedValueOnce([
       {
         variant_id: "variant_1",
         variant_title: "Red / L",
@@ -41,15 +43,25 @@ describe("ProductAlertService active subscriptions", () => {
         notified_count: "1",
         last_subscribed_at: lastSubscribedAt,
       },
-    ]);
+    ])
+      .mockResolvedValueOnce([{ count: "2" }]);
 
-    const result = await buildService(query).listVariantsWithActiveSubscriptions();
+    const { variants, count } = await buildService(
+      query,
+    ).listVariantsWithActiveSubscriptions({ limit: 20, offset: 0 });
 
-    expect(query).toHaveBeenCalledWith(
-      expect.stringContaining("FROM product_alert_subscription"),
+    expect(query).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining("LIMIT $3 OFFSET $4"),
+      ["pending", "notified", 20, 0],
+    );
+    expect(query).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining("COUNT(DISTINCT s.variant_id)"),
       ["pending", "notified"],
     );
-    expect(result).toEqual([
+    expect(count).toBe(2);
+    expect(variants).toEqual([
       expect.objectContaining({
         variant_id: "variant_1",
         inventory_quantity: 0,
@@ -96,6 +108,15 @@ describe("ProductAlertService active subscriptions", () => {
       expect.anything(),
     );
     expect(result).toEqual([subscriber]);
+  });
+
+  it("joins at most one customer per subscription, preferring a registered account over a guest", async () => {
+    const query = jest.fn().mockResolvedValue([]);
+
+    await buildService(query).listActiveSubscribers("variant_1");
+
+    const [sql] = query.mock.calls[0];
+    expect(sql).toMatch(/ORDER BY\s+cu\.has_account DESC/);
   });
 });
 

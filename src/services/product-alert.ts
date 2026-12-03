@@ -566,50 +566,73 @@ class ProductAlertService extends TransactionBaseService {
   }
 
   /**
-   * List variants that have at least one pending or notified subscription,
-   * with product info and pending and notified subscriber counts.
+  /**
+   * One page of variants that have at least one active (pending or notified)
+   * subscription, with product info and per-status counts. `count` is the
+   * total number of such variants, across all pages.
    */
-  async listVariantsWithActiveSubscriptions(): Promise<
-    ActiveSubscriptionVariant[]
-  > {
-    const rows = await this.activeManager_.query(
-      `SELECT s.variant_id,
-              v.title AS variant_title,
-              v.sku,
-              v.barcode,
-              v.inventory_quantity,
-              p.id AS product_id,
-              p.title AS product_title,
-              p.thumbnail,
-              COUNT(s.id) FILTER (WHERE s.status = $1) AS pending_count,
-              COUNT(s.id) FILTER (WHERE s.status = $2) AS notified_count,
-              MAX(s.created_at) AS last_subscribed_at
-         FROM product_alert_subscription s
-         LEFT JOIN product_variant v ON v.id = s.variant_id
-         LEFT JOIN product p ON p.id = v.product_id
-        WHERE s.status IN ($1, $2)
-        GROUP BY s.variant_id, v.id, p.id
-        ORDER BY last_subscribed_at DESC`,
-      [ProductAlertStatus.PENDING, ProductAlertStatus.NOTIFIED],
-    );
+  async listVariantsWithActiveSubscriptions({
+    limit,
+    offset,
+  }: {
+    limit: number;
+    offset: number;
+  }): Promise<{ variants: ActiveSubscriptionVariant[]; count: number }> {
+    const statuses = [ProductAlertStatus.PENDING, ProductAlertStatus.NOTIFIED];
 
-    return rows.map((row) => {
-      const inventoryQuantity =
-        row.inventory_quantity === null ? null : Number(row.inventory_quantity);
+    const [rows, countRows] = await Promise.all([
+      this.activeManager_.query(
+        `SELECT s.variant_id,
+                v.title AS variant_title,
+                v.sku,
+                v.barcode,
+                v.inventory_quantity,
+                p.id AS product_id,
+                p.title AS product_title,
+                p.thumbnail,
+                COUNT(s.id) FILTER (WHERE s.status = $1) AS pending_count,
+                COUNT(s.id) FILTER (WHERE s.status = $2) AS notified_count,
+                MAX(s.created_at) AS last_subscribed_at
+           FROM product_alert_subscription s
+           LEFT JOIN product_variant v ON v.id = s.variant_id
+           LEFT JOIN product p ON p.id = v.product_id
+          WHERE s.status IN ($1, $2)
+          GROUP BY s.variant_id, v.id, p.id
+          ORDER BY last_subscribed_at DESC, s.variant_id ASC
+          LIMIT $3 OFFSET $4`,
+        [...statuses, limit, offset],
+      ),
+      this.activeManager_.query(
+        `SELECT COUNT(DISTINCT s.variant_id) AS count
+           FROM product_alert_subscription s
+          WHERE s.status IN ($1, $2)`,
+        statuses,
+      ),
+    ]);
 
-      return {
-        ...row,
-        inventory_quantity: inventoryQuantity,
-        in_stock: !isOutOfStockQuantity(inventoryQuantity),
-        pending_count: Number(row.pending_count),
-        notified_count: Number(row.notified_count),
-      };
-    });
+    return {
+      variants: rows.map((row) => {
+        const inventoryQuantity =
+          row.inventory_quantity === null
+            ? null
+            : Number(row.inventory_quantity);
+
+        return {
+          ...row,
+          inventory_quantity: inventoryQuantity,
+          in_stock: !isOutOfStockQuantity(inventoryQuantity),
+          pending_count: Number(row.pending_count),
+          notified_count: Number(row.notified_count),
+        };
+      }),
+      count: Number(countRows[0]?.count ?? 0),
+    };
   }
 
   /**
-   * List pending and notified subscribers of a variant, with the matching
-   * registered customer when one exists.
+   * List pending and notified subscribers of a variant. Each subscription
+   * appears once: the customer matching its email is a registered account when
+   * one exists, otherwise a guest customer record, otherwise none.
    */
   async listActiveSubscribers(
     variantId: string,
@@ -625,12 +648,11 @@ class ProductAlertService extends TransactionBaseService {
               c.last_name
          FROM product_alert_subscription s
          LEFT JOIN LATERAL (
-           SELECT c.id, c.first_name, c.last_name
-             FROM customer c
-            WHERE c.email = s.email
-              AND c.has_account = true
-              AND c.deleted_at IS NULL
-            ORDER BY c.created_at ASC
+           SELECT cu.id, cu.first_name, cu.last_name
+             FROM customer cu
+            WHERE cu.email = s.email
+              AND cu.deleted_at IS NULL
+            ORDER BY cu.has_account DESC, cu.created_at ASC
             LIMIT 1
          ) c ON true
         WHERE s.variant_id = $1
