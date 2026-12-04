@@ -26,6 +26,8 @@
     "watch": "cross-env tsc --watch",
     "test": "cross-env NODE_OPTIONS=--max_old_space_size=4096 jest --config jest.config.js",
     "seed": "cross-env medusa seed -f ./data/seed.json",
+    "migrations:run": "cross-env npm run build:server && medusa migrations run",
+    "migrations:show": "cross-env npm run build:server && medusa migrations show",
     "start:server": "cross-env medusa start",
     "start:server:staging": "cross-env NODE_ENV='staging' npm run start:server",
     "start:server:production": "cross-env NODE_ENV='production' npm run start:server",
