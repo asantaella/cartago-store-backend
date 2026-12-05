@@ -31,11 +31,16 @@ class ShippingSurchargeService {
         method.price === 0 &&
         (data.free_shipping === true || currentExtra > 0);
 
-      method.price = isFreeShipping ? 0 : basePrice + extraTotal;
+      // A zero-priced shipping option (e.g. store pickup or a custom 0 price)
+      // never carries the per-variant surcharge.
+      const isZeroPricedOption = basePrice === 0;
+
+      method.price =
+        isFreeShipping || isZeroPricedOption ? 0 : basePrice + extraTotal;
       method.data = {
         ...data,
         base_price: basePrice,
-        shipping_extra_total: extraTotal,
+        shipping_extra_total: isZeroPricedOption ? 0 : extraTotal,
       };
     }
 
