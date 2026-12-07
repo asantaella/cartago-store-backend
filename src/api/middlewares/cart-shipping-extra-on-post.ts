@@ -185,6 +185,11 @@ export function syncPaymentSessionAmountsWithCartTotal(cart: CartEntity): void {
   }
 }
 
+function extraOf(data: Record<string, unknown> | undefined | null): number {
+  const extra = data?.shipping_extra_total;
+  return typeof extra === "number" ? extra : 0;
+}
+
 export function mergeSyncedShippingMethodsIntoCart(
   cart: CartEntity,
   syncedCart: CartEntity | null,
@@ -212,11 +217,18 @@ export function mergeSyncedShippingMethodsIntoCart(
       return method;
     }
 
+    // The response may predate the variant shipping extra synced to the DB.
+    // Compare both prices with the same extra so only a real discount (e.g.
+    // free shipping) keeps the lower response price.
+    const pendingExtra =
+      extraOf(syncedMethod.data) - extraOf(method.data);
+    const responsePrice =
+      typeof method.price === "number" ? method.price + pendingExtra : null;
     const mergedPrice =
-      typeof method.price === "number" &&
+      responsePrice !== null &&
       typeof syncedMethod.price === "number" &&
-      method.price < syncedMethod.price
-        ? method.price
+      responsePrice < syncedMethod.price
+        ? responsePrice
         : syncedMethod.price;
 
     return {
