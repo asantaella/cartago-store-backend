@@ -200,6 +200,45 @@ describe("applyStandardPricingRestoration", () => {
 });
 
 describe("mergeSyncedShippingMethodsIntoCart", () => {
+  it("takes the synced price when the response predates the variant shipping extra", () => {
+    const cart = {
+      id: "cart_5",
+      shipping_methods: [
+        { id: "sm_5", price: 699, subtotal: 578, tax_total: 121, total: 699, data: {} },
+      ],
+    } as CartEntity;
+
+    const syncedCart = {
+      id: "cart_5",
+      shipping_methods: [
+        { id: "sm_5", price: 1199, data: { shipping_extra_total: 500 } },
+      ],
+    } as CartEntity;
+
+    mergeSyncedShippingMethodsIntoCart(cart, syncedCart);
+
+    expect(cart.shipping_methods?.[0].price).toBe(1199);
+    expect(cart.shipping_methods?.[0].data).toEqual({ shipping_extra_total: 500 });
+  });
+
+  it("keeps the free shipping response price plus the extra already synced", () => {
+    const cart = {
+      id: "cart_6",
+      shipping_methods: [{ id: "sm_6", price: 0, data: {} }],
+    } as CartEntity;
+
+    const syncedCart = {
+      id: "cart_6",
+      shipping_methods: [
+        { id: "sm_6", price: 500, data: { shipping_extra_total: 500 } },
+      ],
+    } as CartEntity;
+
+    mergeSyncedShippingMethodsIntoCart(cart, syncedCart);
+
+    expect(cart.shipping_methods?.[0].price).toBe(500);
+  });
+
   it("keeps a discounted response shipping price when synced cart has the base amount", () => {
     const cart = {
       id: "cart_3",
