@@ -1,5 +1,14 @@
 import { BaseService } from "medusa-interfaces";
-import { LineItem, Order, OrderService } from "@medusajs/medusa";
+import {
+  Cart,
+  CartService,
+  DraftOrder,
+  DraftOrderService,
+  LineItem,
+  Order,
+  OrderService,
+} from "@medusajs/medusa";
+import { MedusaError } from "medusa-core-utils";
 import pdfmake from "pdfmake";
 import Roboto from "../fonts/Roboto";
 import LogoCartago from "../types/logo";
@@ -7,13 +16,57 @@ import * as variantUtils from "../utils/variant-utils";
 import { InvoiceMode, OrderInvoice } from "../types/order-invoice.model";
 import InvoiceNumberGeneratorService from "./invoice-number-generator";
 
+type GeneratedPdf = { buffer: Buffer; fileName: string };
+
+type DocumentKind = InvoiceMode | "proforma";
+
+type RenderOptions = {
+  kind: DocumentKind;
+  documentNumber: string;
+  fileName: string;
+};
+
+export class DraftOrderProformaError extends Error {
+  constructor(
+    public readonly status: 404 | 409 | 422,
+    message: string,
+  ) {
+    super(message);
+    this.name = "DraftOrderProformaError";
+  }
+}
+
+const INVOICE_RELATIONS = [
+  "items",
+  "items.variant",
+  "items.variant.product",
+  "items.variant.product.categories",
+  "shipping_address",
+  "billing_address",
+  "shipping_methods",
+  "shipping_methods.tax_lines",
+  "items.tax_lines",
+];
+
+function formatSpanishDate(date: Date): string {
+  return date.toLocaleDateString("es-ES", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  });
+}
+
 class InvoicePdfGeneratorService extends BaseService {
   protected orderService: OrderService;
+  protected cartService: CartService;
+  protected draftOrderService: DraftOrderService;
   protected invoiceNumberGeneratorService: InvoiceNumberGeneratorService;
 
   constructor(container) {
     super(container);
     this.orderService = container.orderService;
+    this.cartService = container.cartService;
+    this.draftOrderService = container.draftOrderService;
     this.invoiceNumberGeneratorService =
       container.invoiceNumberGeneratorService;
   }
@@ -21,28 +74,88 @@ class InvoicePdfGeneratorService extends BaseService {
   async generateInvoice(
     orderId: string,
     invoiceMode: InvoiceMode = "invoice",
-  ): Promise<{ buffer: Buffer; fileName: string }> {
+  ): Promise<GeneratedPdf> {
     // Fetch the order details using the order service
     const order: Order = await this.orderService.retrieveWithTotals(orderId, {
-      relations: [
-        "items",
-        "items.variant",
-        "items.variant.product",
-        "items.variant.product.categories",
-        "customer",
-        "shipping_address",
-        "billing_address",
-        "shipping_methods",
-        "shipping_methods.tax_lines",
-        "items.tax_lines",
-        "fulfillments",
-      ],
+      relations: [...INVOICE_RELATIONS, "customer", "fulfillments"],
     });
 
     if (!order) {
       throw new Error("Order not found");
     }
 
+    const _invoiceId = new OrderInvoice(order).getInvoiceId();
+    const invoiceFileMode = invoiceMode === "invoice" ? "factura" : "recibo";
+    let invoiceId = _invoiceId;
+    try {
+      const lastInvoiceNumber =
+        await this.invoiceNumberGeneratorService.getCounter();
+      const lastInvoiceId =
+        this.invoiceNumberGeneratorService.formatInvoiceNumber(
+          lastInvoiceNumber + 1,
+        ) + " (provisional)";
+      invoiceId = _invoiceId || lastInvoiceId;
+    } catch (error) {
+      console.error("Error generating invoice PDF:", error);
+    }
+
+    return this.renderPdf(order, {
+      kind: invoiceMode,
+      documentNumber: invoiceId,
+      fileName: `Cartago4x4_${invoiceFileMode}_${order.display_id}_${invoiceId}.pdf`,
+    });
+  }
+
+  /**
+   * Generates a proforma PDF ("Factura proforma") for an open draft order.
+   * It never assigns or reserves a fiscal invoice number.
+   */
+  async generateDraftOrderProforma(
+    draftOrderId: string,
+  ): Promise<GeneratedPdf> {
+    let draftOrder: DraftOrder;
+    try {
+      draftOrder = await this.draftOrderService.retrieve(draftOrderId);
+    } catch (error) {
+      if (error instanceof MedusaError && error.type === MedusaError.Types.NOT_FOUND) {
+        throw new DraftOrderProformaError(404, error.message);
+      }
+      throw error;
+    }
+
+    if (draftOrder.status === "completed") {
+      throw new DraftOrderProformaError(
+        409,
+        `Draft order ${draftOrderId} is completed; use /admin/orders/${draftOrder.order_id}/invoice`,
+      );
+    }
+
+    const cart = await this.cartService.retrieveWithTotals(draftOrder.cart_id, {
+      relations: [...INVOICE_RELATIONS, "customer", "region"],
+    });
+
+    if (!cart.items?.length) {
+      throw new DraftOrderProformaError(422, "Draft order has no items");
+    }
+    if (!cart.billing_address && !cart.shipping_address) {
+      throw new DraftOrderProformaError(
+        422,
+        "Draft order has no billing or shipping address",
+      );
+    }
+
+    const proformaNumber = `D-${draftOrder.display_id}`;
+    return this.renderPdf(draftCartToInvoiceOrder(draftOrder, cart), {
+      kind: "proforma",
+      documentNumber: proformaNumber,
+      fileName: `Cartago4x4_proforma_${proformaNumber}.pdf`,
+    });
+  }
+
+  private renderPdf(
+    order: Order,
+    { kind, documentNumber, fileName }: RenderOptions,
+  ): Promise<GeneratedPdf> {
     const orderInvoice = new OrderInvoice(order);
     const subtotal = orderInvoice.getSubtotal();
     const discount = orderInvoice.getDiscount();
@@ -77,22 +190,6 @@ class InvoicePdfGeneratorService extends BaseService {
     const shipping = orderInvoice.getShipping();
     // El total ya está calculado correctamente en la orden
     const total = metadataAmount("order_total", orderInvoice.getTotal());
-    const _invoiceId = orderInvoice.getInvoiceId();
-    const invoiceFileMode = invoiceMode === "invoice" ? "factura" : "recibo";
-    let invoiceId = _invoiceId;
-    try {
-      const lastInvoiceNumber =
-        await this.invoiceNumberGeneratorService.getCounter();
-      const lastInvoiceId =
-        this.invoiceNumberGeneratorService.formatInvoiceNumber(
-          lastInvoiceNumber + 1,
-        ) + " (provisional)";
-      invoiceId = _invoiceId || lastInvoiceId;
-    } catch (error) {
-      console.error("Error generating invoice PDF:", error);
-    }
-
-    const invoiceFileName = `Cartago4x4_${invoiceFileMode}_${order.display_id}_${invoiceId}.pdf`;
     // console.log(`ℹ️ℹ️ℹ️ ORDER With discount: ${JSON.stringify(order)}`);
 
     const printer = new pdfmake(Roboto);
@@ -155,7 +252,44 @@ class InvoicePdfGeneratorService extends BaseService {
       ],
     ];
 
-    if (invoiceMode === "invoice") {
+    if (kind === "proforma") {
+      const proformaDate = orderInvoice.getInvoiceDate();
+      customerFields.push(
+        [
+          {
+            text: "Documento:",
+            bold: true,
+            alignment: "right",
+            margin: [0, 0, 5, 0],
+          },
+          { text: "Factura proforma", alignment: "left" },
+        ],
+        [
+          {
+            text: "Fecha proforma:",
+            bold: true,
+            alignment: "right",
+            margin: [0, 0, 5, 0],
+          },
+          {
+            text:
+              proformaDate === "-" ? formatSpanishDate(new Date()) : proformaDate,
+            alignment: "left",
+          },
+        ],
+        [
+          {
+            text: "Nº proforma:",
+            bold: true,
+            alignment: "right",
+            margin: [0, 0, 5, 0],
+          },
+          { text: documentNumber, alignment: "left" },
+        ],
+      );
+    }
+
+    if (kind === "invoice") {
       customerFields.push(
         [
           {
@@ -177,7 +311,7 @@ class InvoicePdfGeneratorService extends BaseService {
             margin: [0, 0, 5, 0],
           },
           {
-            text: invoiceId,
+            text: documentNumber,
             alignment: "left",
           },
         ],
@@ -226,6 +360,18 @@ class InvoicePdfGeneratorService extends BaseService {
       },
       footer: function (currentPage, pageCount) {
         return [
+          ...(kind === "proforma" && currentPage === pageCount
+            ? [
+                {
+                  text: "Documento sin validez fiscal",
+                  alignment: "center",
+                  margin: [40, 4, 40, 0],
+                  fontSize: 10,
+                  bold: true,
+                  color: "#666666",
+                },
+              ]
+            : []),
           {
             columns: [
               {
@@ -589,7 +735,7 @@ class InvoicePdfGeneratorService extends BaseService {
     return new Promise((resolve, reject) => {
       pdfDoc.on("end", () => {
         const pdfBuffer = Buffer.concat(chunks);
-        resolve({ buffer: pdfBuffer, fileName: invoiceFileName });
+        resolve({ buffer: pdfBuffer, fileName });
       });
       pdfDoc.on("error", (err) => {
         reject(err);
@@ -597,6 +743,28 @@ class InvoicePdfGeneratorService extends BaseService {
       pdfDoc.end();
     });
   }
+}
+
+/**
+ * Adapts a draft order cart (loaded with totals) to the Order shape that
+ * OrderInvoice and the shared renderer expect. A draft has no payments,
+ * refunds or invoice number; the billing address falls back to shipping.
+ */
+export function draftCartToInvoiceOrder(
+  draftOrder: DraftOrder,
+  cart: Cart,
+): Order {
+  return {
+    ...cart,
+    display_id: draftOrder.display_id,
+    created_at: draftOrder.created_at,
+    currency_code: cart.region?.currency_code,
+    billing_address: cart.billing_address ?? cart.shipping_address,
+    metadata: {},
+    payments: [],
+    fulfillments: [],
+    refunded_total: 0,
+  } as unknown as Order;
 }
 
 export default InvoicePdfGeneratorService;

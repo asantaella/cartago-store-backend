@@ -98,7 +98,7 @@ export const GET = async (req: MedusaRequest, res: MedusaResponse) => {
 
     res.set({
       "Content-Type": "application/pdf",
-      "Content-Disposition": `attachment; filename="Cartago4x4"`,
+      "Content-Disposition": `attachment; filename="${pdf.fileName}"`,
       "Content-Length": pdf.buffer.length,
       "Access-Control-Allow-Origin": `${process.env.ADMIN_CORS}`,
       "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
