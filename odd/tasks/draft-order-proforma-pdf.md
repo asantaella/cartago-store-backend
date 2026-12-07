@@ -19,11 +19,12 @@ Test runner: jest (`pnpm test` / `npx jest <path>`) in cartago-store-backend; ad
 
 ## Tasks
 
-- T1 [S1-S10, S12] backend proforma generation + route + orders filename fix — route: inline — status: done (RED: 8 generator + 7 route specs failing first; GREEN: full jest 388/388)
-- T2 [S11] admin-frontend widget + downloader refactor — route: inline — status: pending
+- T1 [S1-S10, S12] backend proforma generation + route + orders filename fix — route: inline — commit 00ec406 — status: done (RED: 8 generator + 7 route specs failing first; GREEN: full jest 388/388)
+- T2 [S11] admin-frontend widget + downloader refactor — route: inline — status: done in code; manual panel check pending (cartago-ecommerce commit on feat/draft-order-proforma-widget)
 
 ## Log
 
 - L1 (2026-12-07) User request: "Permitir descarga del invoice en pdf de un draft Order". Design settled via /grill-me rounds Q1-Q16 (all recommendations accepted; Q10 answer: "Crear branch en workspace /workspaces/cartago-ecommerce yañadir el widget" -> repo at /home/parker/workspace/cartago-ecommerce).
 - L2 Routing: both units ~100-250 lines and dependent through the endpoint contract -> inline, no writer trigger.
 - L3 T1 done. Verification: jest 388/388, tsc clean on touched files. Note: current PDF layout had no payment/tracking blocks, so S10 only adds the legend and proforma fields.
+- L4 T2 implemented: widget + downloadPdf refactor. Checks: tsc on widget/downloader clean; `medusa-admin build` OK and bundle contains the widget. Pending: manual verification in the admin panel (S12).
