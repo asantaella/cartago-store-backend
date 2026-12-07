@@ -16,6 +16,9 @@ class ShippingSurchargeService {
 
   apply(cart: CartEntity): number {
     const extraTotal = this.calculate(cart);
+    const hasFreeShippingDiscount = (cart.discounts || []).some(
+      (discount) => discount.rule?.type === "free_shipping",
+    );
 
     for (const method of cart.shipping_methods || []) {
       const data = method.data || {};
@@ -23,20 +26,27 @@ class ShippingSurchargeService {
         typeof data.shipping_extra_total === "number"
           ? data.shipping_extra_total
           : 0;
+      const priceWithoutExtra = method.price - currentExtra;
+      const discountZeroedPrice =
+        priceWithoutExtra <= 0 &&
+        (hasFreeShippingDiscount || data.free_shipping === true);
+      const optionAmount = (method as any).shipping_option?.amount;
       const basePrice =
         typeof data.base_price === "number"
           ? data.base_price
-          : method.price - currentExtra;
-      const isFreeShipping =
-        method.price === 0 &&
-        (data.free_shipping === true || currentExtra > 0);
+          : discountZeroedPrice && typeof optionAmount === "number"
+            ? optionAmount
+            : Math.max(priceWithoutExtra, 0);
 
       // A zero-priced shipping option (e.g. store pickup or a custom 0 price)
       // never carries the per-variant surcharge.
       const isZeroPricedOption = basePrice === 0;
+      // A free shipping discount waives the option price, not the surcharge.
+      const isFreeShipping = !isZeroPricedOption && priceWithoutExtra <= 0;
 
-      method.price =
-        isFreeShipping || isZeroPricedOption ? 0 : basePrice + extraTotal;
+      method.price = isZeroPricedOption
+        ? 0
+        : (isFreeShipping ? 0 : basePrice) + extraTotal;
       method.data = {
         ...data,
         base_price: basePrice,
