@@ -5,6 +5,7 @@ import {
   applyTaxExemptTransformations,
   getShippingMethodAdjustedPrice,
   hasStaleStandardPricing,
+  syncMethodShippingExtra,
   type CartEntity,
   type ShippingMethodEntity,
 } from "./cart-pricing-helpers";
@@ -277,5 +278,57 @@ describe("mergeSyncedShippingMethodsIntoCart", () => {
       adjusted_price: 3057,
       original_price: 3699,
     });
+  });
+});
+
+describe("syncMethodShippingExtra", () => {
+  it("adds the extra to a paid shipping option", () => {
+    const method = { id: "sm_a", price: 699, data: {}, shipping_option: { amount: 699 } } as any;
+
+    expect(syncMethodShippingExtra(method, 500)).toBe(true);
+    expect(method.price).toBe(1199);
+    expect(method.data.shipping_extra_total).toBe(500);
+  });
+
+  it("never adds the extra to a zero-priced shipping option", () => {
+    const method = { id: "sm_b", price: 0, data: {}, shipping_option: { amount: 0 } } as any;
+
+    expect(syncMethodShippingExtra(method, 500)).toBe(false);
+    expect(method.price).toBe(0);
+    expect(method.data.shipping_extra_total ?? 0).toBe(0);
+  });
+
+  it("removes an extra previously added to a zero-priced shipping option", () => {
+    const method = {
+      id: "sm_c",
+      price: 500,
+      data: { shipping_extra_total: 500 },
+      shipping_option: { amount: 0 },
+    } as any;
+
+    expect(syncMethodShippingExtra(method, 500)).toBe(true);
+    expect(method.price).toBe(0);
+    expect(method.data.shipping_extra_total).toBe(0);
+  });
+
+  it("keeps the extra when a free shipping discount zeroed a paid option", () => {
+    const method = { id: "sm_d", price: 0, data: {}, shipping_option: { amount: 699 } } as any;
+
+    syncMethodShippingExtra(method, 500);
+
+    expect(method.price).toBe(500);
+    expect(method.data.shipping_extra_total).toBe(500);
+  });
+
+  it("reports no change when the extra is already in sync", () => {
+    const method = {
+      id: "sm_e",
+      price: 1199,
+      data: { shipping_extra_total: 500 },
+      shipping_option: { amount: 699 },
+    } as any;
+
+    expect(syncMethodShippingExtra(method, 500)).toBe(false);
+    expect(method.price).toBe(1199);
   });
 });

@@ -18,6 +18,7 @@ import {
   persistLineItemUnitPrice,
   persistShippingMethodPrice,
   calculateShippingExtra,
+  syncMethodShippingExtra,
   log,
   logError,
   logCartOperation,
@@ -217,6 +218,7 @@ export async function persistCartPricingOnComplete(
           "items.adjustments",
           "items.variant",
           "shipping_methods",
+          "shipping_methods.shipping_option",
           "shipping_address",
           "payment_sessions",
         ],
@@ -247,17 +249,12 @@ export async function persistCartPricingOnComplete(
       ) {
         const extraTotal = calculateShippingExtra(cart as any);
         for (const method of cart.shipping_methods) {
-          if (!method.data) method.data = {};
-          const currentExtra =
-            (method.data.shipping_extra_total as number) ?? 0;
-          if (currentExtra !== extraTotal) {
-            const basePrice = method.price - currentExtra;
-            method.price = basePrice + extraTotal;
-            method.data.shipping_extra_total = extraTotal;
+          const previousPrice = method.price;
+          if (syncMethodShippingExtra(method, extraTotal)) {
             await shippingMethodRepo.save(method);
             log(
               `COMPLETE: synced shipping extra for method ${method.id}: ` +
-                `extra ${currentExtra} → ${extraTotal} cents`,
+                `price ${previousPrice} → ${method.price} cents`,
             );
           }
         }

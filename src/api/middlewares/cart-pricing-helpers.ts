@@ -39,6 +39,7 @@ export type ShippingMethodEntity = {
   subtotal?: number;
   total?: number;
   tax_total?: number;
+  shipping_option?: { amount?: number | null } | null;
   data?: Record<string, unknown> & {
     adjusted_price?: number;
     original_price?: number;
@@ -1237,6 +1238,29 @@ export async function persistShippingMethodPrice(
  *
  * Requiere que los items se hayan cargado con la relación "items.variant".
  */
+/**
+ * Syncs the variant shipping extra into a persisted shipping method.
+ *
+ * A zero-priced shipping option (e.g. store pickup) never carries the extra.
+ * A free shipping discount on a paid option still charges it (price 0 + extra).
+ * Requires the "shipping_methods.shipping_option" relation to detect the
+ * zero-priced option. Returns true when the method changed.
+ */
+export function syncMethodShippingExtra(
+  method: ShippingMethodEntity,
+  extraTotal: number,
+): boolean {
+  if (!method.data) method.data = {};
+
+  const targetExtra = method.shipping_option?.amount === 0 ? 0 : extraTotal;
+  const currentExtra = (method.data.shipping_extra_total as number) ?? 0;
+  if (currentExtra === targetExtra) return false;
+
+  method.price = method.price - currentExtra + targetExtra;
+  method.data.shipping_extra_total = targetExtra;
+  return true;
+}
+
 export function calculateShippingExtra(cart: CartEntity): number {
   if (!Array.isArray(cart.items) || cart.items.length === 0) return 0;
 
