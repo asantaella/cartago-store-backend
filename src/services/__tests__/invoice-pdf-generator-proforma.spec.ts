@@ -131,7 +131,7 @@ describe("InvoicePdfGeneratorService.generateDraftOrderProforma", () => {
     expect(result.fileName).toBe("Cartago4x4_proforma_D-45.pdf");
     expect(result.buffer.toString()).toBe("pdf");
     const text = customerText(pdfDefinition);
-    expect(text).toContain("Documento: Factura proforma");
+    expect(text).not.toContain("Documento:");
     expect(text).toContain("Nº proforma: D-45");
     expect(text).toContain("Fecha proforma: 20/11/2026");
     expect(text).not.toContain("Nº factura");

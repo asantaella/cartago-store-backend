@@ -257,15 +257,6 @@ class InvoicePdfGeneratorService extends BaseService {
       customerFields.push(
         [
           {
-            text: "Documento:",
-            bold: true,
-            alignment: "right",
-            margin: [0, 0, 5, 0],
-          },
-          { text: "Factura proforma", alignment: "left" },
-        ],
-        [
-          {
             text: "Fecha proforma:",
             bold: true,
             alignment: "right",
