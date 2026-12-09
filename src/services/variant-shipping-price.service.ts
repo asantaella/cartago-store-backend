@@ -67,7 +67,8 @@ class VariantShippingPriceService extends TransactionBaseService {
     if (extraTotal <= 0 || !Array.isArray(options)) return options;
 
     return options.map((opt) => {
-      if (typeof opt.amount === "number") {
+      // A zero-priced option (e.g. store pickup) never carries the extra.
+      if (typeof opt.amount === "number" && opt.amount > 0) {
         opt.amount = opt.amount + extraTotal;
       }
       return opt;

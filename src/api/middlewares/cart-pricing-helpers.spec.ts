@@ -5,6 +5,7 @@ import {
   applyTaxExemptTransformations,
   getShippingMethodAdjustedPrice,
   hasStaleStandardPricing,
+  syncMethodShippingExtra,
   type CartEntity,
   type ShippingMethodEntity,
 } from "./cart-pricing-helpers";
@@ -200,6 +201,45 @@ describe("applyStandardPricingRestoration", () => {
 });
 
 describe("mergeSyncedShippingMethodsIntoCart", () => {
+  it("takes the synced price when the response predates the variant shipping extra", () => {
+    const cart = {
+      id: "cart_5",
+      shipping_methods: [
+        { id: "sm_5", price: 699, subtotal: 578, tax_total: 121, total: 699, data: {} },
+      ],
+    } as CartEntity;
+
+    const syncedCart = {
+      id: "cart_5",
+      shipping_methods: [
+        { id: "sm_5", price: 1199, data: { shipping_extra_total: 500 } },
+      ],
+    } as CartEntity;
+
+    mergeSyncedShippingMethodsIntoCart(cart, syncedCart);
+
+    expect(cart.shipping_methods?.[0].price).toBe(1199);
+    expect(cart.shipping_methods?.[0].data).toEqual({ shipping_extra_total: 500 });
+  });
+
+  it("keeps the free shipping response price plus the extra already synced", () => {
+    const cart = {
+      id: "cart_6",
+      shipping_methods: [{ id: "sm_6", price: 0, data: {} }],
+    } as CartEntity;
+
+    const syncedCart = {
+      id: "cart_6",
+      shipping_methods: [
+        { id: "sm_6", price: 500, data: { shipping_extra_total: 500 } },
+      ],
+    } as CartEntity;
+
+    mergeSyncedShippingMethodsIntoCart(cart, syncedCart);
+
+    expect(cart.shipping_methods?.[0].price).toBe(500);
+  });
+
   it("keeps a discounted response shipping price when synced cart has the base amount", () => {
     const cart = {
       id: "cart_3",
@@ -238,5 +278,57 @@ describe("mergeSyncedShippingMethodsIntoCart", () => {
       adjusted_price: 3057,
       original_price: 3699,
     });
+  });
+});
+
+describe("syncMethodShippingExtra", () => {
+  it("adds the extra to a paid shipping option", () => {
+    const method = { id: "sm_a", price: 699, data: {}, shipping_option: { amount: 699 } } as any;
+
+    expect(syncMethodShippingExtra(method, 500)).toBe(true);
+    expect(method.price).toBe(1199);
+    expect(method.data.shipping_extra_total).toBe(500);
+  });
+
+  it("never adds the extra to a zero-priced shipping option", () => {
+    const method = { id: "sm_b", price: 0, data: {}, shipping_option: { amount: 0 } } as any;
+
+    expect(syncMethodShippingExtra(method, 500)).toBe(false);
+    expect(method.price).toBe(0);
+    expect(method.data.shipping_extra_total ?? 0).toBe(0);
+  });
+
+  it("removes an extra previously added to a zero-priced shipping option", () => {
+    const method = {
+      id: "sm_c",
+      price: 500,
+      data: { shipping_extra_total: 500 },
+      shipping_option: { amount: 0 },
+    } as any;
+
+    expect(syncMethodShippingExtra(method, 500)).toBe(true);
+    expect(method.price).toBe(0);
+    expect(method.data.shipping_extra_total).toBe(0);
+  });
+
+  it("keeps the extra when a free shipping discount zeroed a paid option", () => {
+    const method = { id: "sm_d", price: 0, data: {}, shipping_option: { amount: 699 } } as any;
+
+    syncMethodShippingExtra(method, 500);
+
+    expect(method.price).toBe(500);
+    expect(method.data.shipping_extra_total).toBe(500);
+  });
+
+  it("reports no change when the extra is already in sync", () => {
+    const method = {
+      id: "sm_e",
+      price: 1199,
+      data: { shipping_extra_total: 500 },
+      shipping_option: { amount: 699 },
+    } as any;
+
+    expect(syncMethodShippingExtra(method, 500)).toBe(false);
+    expect(method.price).toBe(1199);
   });
 });

@@ -14,6 +14,7 @@ import {
   ShippingMethodEntity,
   TransactionManager,
   calculateShippingExtra,
+  syncMethodShippingExtra,
   Manager,
 } from "./cart-pricing-helpers";
 
@@ -79,6 +80,7 @@ export async function syncShippingExtraAfterMutation(
       "items",
       "items.variant",
       "shipping_methods",
+      "shipping_methods.shipping_option",
       "shipping_address",
       "region",
     ]);
@@ -96,19 +98,13 @@ export async function syncShippingExtraAfterMutation(
     const repo = tm.getRepository<ShippingMethodEntity>("ShippingMethod");
 
     for (const method of cart.shipping_methods) {
-      if (!method.data) method.data = {};
-
-      const currentExtra = (method.data.shipping_extra_total as number) ?? 0;
-      if (currentExtra === extraTotal) continue;
-
-      const basePrice = method.price - currentExtra;
-      method.price = basePrice + extraTotal;
-      method.data.shipping_extra_total = extraTotal;
+      const previousPrice = method.price;
+      if (!syncMethodShippingExtra(method, extraTotal)) continue;
 
       await repo.save(method);
       log(
         `Synced shipping extra for method ${method.id}: ` +
-          `extra ${currentExtra} → ${extraTotal} cents, price: ${basePrice + currentExtra} → ${method.price} cents`,
+          `price: ${previousPrice} → ${method.price} cents`,
       );
     }
 
@@ -185,6 +181,11 @@ export function syncPaymentSessionAmountsWithCartTotal(cart: CartEntity): void {
   }
 }
 
+function extraOf(data: Record<string, unknown> | undefined | null): number {
+  const extra = data?.shipping_extra_total;
+  return typeof extra === "number" ? extra : 0;
+}
+
 export function mergeSyncedShippingMethodsIntoCart(
   cart: CartEntity,
   syncedCart: CartEntity | null,
@@ -212,11 +213,18 @@ export function mergeSyncedShippingMethodsIntoCart(
       return method;
     }
 
+    // The response may predate the variant shipping extra synced to the DB.
+    // Compare both prices with the same extra so only a real discount (e.g.
+    // free shipping) keeps the lower response price.
+    const pendingExtra =
+      extraOf(syncedMethod.data) - extraOf(method.data);
+    const responsePrice =
+      typeof method.price === "number" ? method.price + pendingExtra : null;
     const mergedPrice =
-      typeof method.price === "number" &&
+      responsePrice !== null &&
       typeof syncedMethod.price === "number" &&
-      method.price < syncedMethod.price
-        ? method.price
+      responsePrice < syncedMethod.price
+        ? responsePrice
         : syncedMethod.price;
 
     return {
