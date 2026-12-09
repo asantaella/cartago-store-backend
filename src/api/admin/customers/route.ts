@@ -33,6 +33,11 @@ class AdminGetCustomersParamsWithPhone extends AdminGetCustomersParams {
   @Transform(parseBooleanValue)
   @IsBoolean()
   in_black_list?: boolean;
+
+  @IsOptional()
+  @Transform(parseBooleanValue)
+  @IsBoolean()
+  in_warning_list?: boolean;
 }
 
 class AdminPostCustomersCustomerReq extends MedusaAdminPostCustomersCustomerReq {
@@ -40,6 +45,11 @@ class AdminPostCustomersCustomerReq extends MedusaAdminPostCustomersCustomerReq 
   @Transform(parseBooleanValue)
   @IsBoolean()
   in_black_list?: boolean;
+
+  @IsOptional()
+  @Transform(parseBooleanValue)
+  @IsBoolean()
+  in_warning_list?: boolean;
 }
 
 registerOverriddenValidators(AdminGetCustomersParamsWithPhone);

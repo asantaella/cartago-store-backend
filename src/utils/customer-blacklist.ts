@@ -3,7 +3,10 @@ export type CustomerBlacklistIdentity = {
   phone?: string | null;
   metadata?: Record<string, unknown> | null;
   in_black_list?: boolean;
+  in_warning_list?: boolean;
 };
+
+export type CustomerListFlag = "in_black_list" | "in_warning_list";
 
 type OrderAddressIdentity = {
   phone?: string | null;
@@ -92,15 +95,26 @@ const customerMatchesOrder = (
   );
 };
 
-export const isOrderInCustomerBlacklist = (
+/**
+ * Shared matching for customer lists (blacklist, warning list): the order's
+ * direct customer carries the flag, or any listed customer matches by
+ * normalized email, phone or NIF/CIF.
+ */
+export const isOrderInCustomerList = (
   order: OrderBlacklistIdentity,
-  blacklistedCustomers: CustomerBlacklistIdentity[],
+  listedCustomers: CustomerBlacklistIdentity[],
+  flag: CustomerListFlag,
 ): boolean => {
-  if (order.customer?.in_black_list === true) {
+  if (order.customer?.[flag] === true) {
     return true;
   }
 
-  return blacklistedCustomers.some((customer) =>
+  return listedCustomers.some((customer) =>
     customerMatchesOrder(order, customer),
   );
 };
+
+export const isOrderInCustomerBlacklist = (
+  order: OrderBlacklistIdentity,
+  blacklistedCustomers: CustomerBlacklistIdentity[],
+): boolean => isOrderInCustomerList(order, blacklistedCustomers, "in_black_list");

@@ -5,6 +5,7 @@ import { CustomerRepository } from "@medusajs/medusa/dist/repositories/customer"
 import { buildQuery } from "@medusajs/medusa/dist/utils/build-query";
 import { FindOperator, ILike, IsNull, Not, Raw } from "typeorm";
 import { isOrderInCustomerBlacklist } from "../../../utils/customer-blacklist";
+import { isOrderInCustomerWarningList } from "../../../utils/customer-warning-list";
 import type { CustomerBlacklistIdentity } from "../../../utils/customer-blacklist";
 
 /**
@@ -279,6 +280,9 @@ export const GET = async (req: MedusaRequest, res: MedusaResponse) => {
     const blacklistedCustomers = (await customerRepo.find({
       where: { in_black_list: true } as any,
     })) as CustomerBlacklistIdentity[];
+    const warningListedCustomers = (await customerRepo.find({
+      where: { in_warning_list: true } as any,
+    })) as CustomerBlacklistIdentity[];
 
     // Ordenar por relevancia si hay búsqueda de texto
     if (qValue) {
@@ -327,6 +331,10 @@ export const GET = async (req: MedusaRequest, res: MedusaResponse) => {
           customer_in_black_list: isOrderInCustomerBlacklist(
             orderWithTotals as any,
             blacklistedCustomers,
+          ),
+          customer_in_warning_list: isOrderInCustomerWarningList(
+            orderWithTotals as any,
+            warningListedCustomers,
           ),
         };
       }),

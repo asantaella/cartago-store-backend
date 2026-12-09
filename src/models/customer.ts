@@ -5,4 +5,7 @@ import { Column, Entity } from "typeorm";
 export class Customer extends MedusaCustomer {
   @Column({ type: "boolean", nullable: false, default: false })
   in_black_list: boolean;
+
+  @Column({ type: "boolean", nullable: false, default: false })
+  in_warning_list: boolean;
 }
