@@ -97,6 +97,17 @@ const plugins = [
   },
 ];
 
+// Phase 1 is opt-in and permanently dry-run; this flag cannot enable stock writes.
+if (process.env.AMAZON_FBM_ENABLED === "true") {
+  plugins.push({
+    resolve: path.resolve(__dirname, "plugins/medusa-plugin-amazon-fbm"),
+    options: {
+      environment: process.env.AMAZON_FBM_ENVIRONMENT || "mock",
+      seller_id: process.env.AMAZON_FBM_SELLER_ID,
+    },
+  });
+}
+
 const modules = useRedis
   ? {
       eventBus: {

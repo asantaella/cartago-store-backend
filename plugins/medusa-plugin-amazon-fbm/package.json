@@ -1,0 +1,8 @@
+{
+  "name": "medusa-plugin-amazon-fbm",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.js",
+  "scripts": { "test": "node --test test/*.test.js contract/*.test.js" },
+  "peerDependencies": { "@medusajs/medusa": "1.20.11", "typeorm": "0.3.20" }
+}
