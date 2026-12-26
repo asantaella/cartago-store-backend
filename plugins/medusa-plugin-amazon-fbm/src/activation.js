@@ -130,20 +130,21 @@ async function enqueueActivation(service, actor, kind, body, scopedKey) {
 
 // Preview reads no Amazon data itself: an order never captured would be missing
 // from the reviewed lines and debited unreviewed after activation.
-async function requireCapture(service, manager, marketplace_ids) {
+async function requireCapture(service, manager, marketplace_ids, cutoff) {
   for (const market of marketplace_ids) {
     const [poll] = await manager.query(`SELECT data FROM amazon_fbm_projection
       WHERE environment=$1 AND seller_id=$2 AND kind='polls' AND identity=$3`, [...scope(service), market]);
     const data = poll?.data;
     const fresh = data && Date.now() - Date.parse(data.last_success_at) <= SNAPSHOT_MINUTES * 60000;
     const clean = data && (data.rejected_orders === undefined ? !data.issues?.length : data.rejected_orders === 0);
-    if (!fresh || !clean) throw failure(409, 'capture_required');
+    const covered = data?.history_cutoff && Date.parse(data.history_cutoff) <= Date.parse(cutoff);
+    if (!fresh || !clean || !covered) throw failure(409, 'capture_required');
   }
 }
 
 async function preview(service, manager, job, command, settings) {
   if (!sameSet(command.request.marketplace_ids, settings.marketplace_ids)) throw failure(409, 'stale_review');
-  await requireCapture(service, manager, command.request.marketplace_ids);
+  await requireCapture(service, manager, command.request.marketplace_ids, command.request.cutoff);
   const { lines, fingerprint } = await review(service, manager, command.request, settings);
   const snapshot = { id: randomUUID(), version: settings.version, expires_at: new Date(Date.now() + SNAPSHOT_MINUTES * 60000).toISOString(),
     cutoff: command.request.cutoff, marketplace_ids: command.request.marketplace_ids, lines };
@@ -159,6 +160,9 @@ async function confirm(service, manager, job, command, settings) {
   await manager.query(`UPDATE amazon_fbm_settings SET mode='active',activation_revision=activation_revision+1,version=version+1,
     activated_at=clock_timestamp(),history_cutoff=$3 WHERE environment=$1 AND seller_id=$2`, [...scope(service), found.snapshot.cutoff]);
   await service.loadSettings(manager);
+  // Remote observations from an earlier active period are not a baseline for this one.
+  await manager.query(`UPDATE amazon_fbm_publication SET observations='{}'::jsonb,submissions='{}'::jsonb
+    WHERE environment=$1 AND seller_id=$2`, scope(service));
   const decisions = new Map(command.request.line_decisions.map(d => [d.line_id, d.already_accounted_units]));
   const changed = new Set();
   // Only the reviewed lines, from their latest captured state. Simulation records are never read.

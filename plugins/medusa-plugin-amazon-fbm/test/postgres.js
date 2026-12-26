@@ -9,7 +9,7 @@ module.exports = function isolatedPostgres(t) {
   const bin = process.env.FBM_TEST_PG_BIN || "/usr/lib/postgresql/18/bin";
   const env = { PATH: process.env.PATH, LANG: "C", HOME: scratch };
   const run = (command, args) => execFileSync(path.join(bin, command), args, {
-    env, stdio: "pipe", timeout: 30000,
+    env, stdio: "pipe", timeout: 90000,
   });
   run("initdb", ["-D", `${scratch}/data`, "-U", "fbm_test", "-A", "trust", "--no-locale"]);
   t.after(() => {

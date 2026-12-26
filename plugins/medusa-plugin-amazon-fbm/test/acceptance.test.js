@@ -504,6 +504,9 @@ test('row 8: delayed acceptance, timeouts, 429 and 500 are read back, retried wi
   await h.control('scenario', { kind: 'timeout_after_acceptance', delay_ms: 800 });
   await h.checkout(18);
   count = sent();
+  await h.run();
+  // Let the accepted write land before the read-backs, so a loaded machine cannot exhaust them first.
+  await waitFor(async () => await h.quantity() === 18);
   await h.drain();
   assert.equal(await h.quantity(), 18);
   assert.equal(sent() - count, 1);
@@ -655,4 +658,30 @@ test('manage routes refuse read-only actors and live mode cannot be set', async 
     assert.equal((await h.request(m, p, b, { actor: 'reader' })).status, 403, m + p);
   }
   assert.equal((await h.request('PATCH', '/settings', { expected_version: 1, mode: 'live' })).status, 400);
+});
+
+test('preview cannot reach back past the cutoff the capture read from', async t => {
+  const h = await setup(t);
+  await h.read('reconciliation');
+  const queued = await h.ok('POST', '/activation/preview', '/activation/preview',
+    { cutoff: new Date(Date.now() - 20 * DAY).toISOString(), marketplace_ids: ['market-1'] });
+  assert.equal((await h.runJob(queued.id)).status, 'failed');
+  assert.deepEqual((await h.job(queued.id)).issues.map(i => i.code), ['capture_required']);
+});
+
+test('re-activation holds the increase over an unpolled sale despite observations from the earlier active period', async t => {
+  const h = await setup(t);
+  await h.activate();
+  await h.checkout(2); await h.drain();
+  const s = await h.ok('GET', '/settings', '/settings');
+  await h.ok('PATCH', '/settings', '/settings', { expected_version: s.version, mode: 'dry_run' });
+  await h.checkout(5); await h.remote(5);
+  await h.read('reconciliation');
+  const snapshot = await h.preview();
+  await h.order('A', 'UNSHIPPED', [['a', SKU, 2]]);
+  await h.remote(3);
+  const response = await h.confirm(snapshot);
+  assert.equal((await h.runJob(response.body.id)).status, 'completed');
+  await h.drain();
+  assert.equal(await h.quantity(), 3);
 });

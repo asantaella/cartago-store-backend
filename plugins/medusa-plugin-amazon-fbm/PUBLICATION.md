@@ -40,11 +40,13 @@ Issues carry only a code and a fixed message: no credentials, headers or bodies.
 Each verified write records the quantity left on Amazon; before the first one,
 the baseline is the quantity captured with the last offer read. When a later live
 read is lower than that (or than an in-flight write), the drop time is stored and
-increases are deferred until an `orders` intake created after the drop completes
-cleanly for that market. The publisher queues that intake itself, keyed
-`publication-intake:<market>:<drop time>`. If the intake fails, the same key is
-not requeued: the next scheduled or operator poll clears the drop. A clean intake requeues every deferred increase at once. Reductions
-are never held back.
+the publisher queues an `orders` intake for that market at once, keyed
+`publication-intake:<market>:<drop time>`. Increases stay deferred until that
+intake, or one created after it, completes cleanly; the anchor is the job, so a
+wall-clock step cannot let an earlier poll count. If the intake fails, the same
+key is not requeued: the next scheduled or operator poll clears the drop. A
+clean intake requeues every deferred increase at once. Reductions are never held
+back.
 
 ## Residual risk
 
