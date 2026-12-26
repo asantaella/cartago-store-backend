@@ -292,6 +292,21 @@ class Projections {
       pending_jobs_count: count, polls, sync_health: incidents.length ? "blocked" : polls.some((p) => p.status !== "healthy") ? "degraded" : "healthy",
       generated_at: new Date().toISOString() };
   }
-  async order(id) { const row = (await this.rows("orders")).find((r) => r.id === id); if (!row) throw failure(404, "order_not_found"); return row.data; }
+  // Detail overlays the ledger's applied state and immutable movements; both
+  // are empty while stock writes have never been active for these lines.
+  async order(id) {
+    const row = (await this.rows("orders")).find((r) => r.id === id);
+    if (!row) throw failure(404, "order_not_found");
+    const ids = (row.data.lines || []).map((l) => l.id);
+    const states = await this.manager.query(`SELECT line_id,held_units,debited_units FROM amazon_fbm_ledger_line
+      WHERE environment=$1 AND seller_id=$2 AND line_id=ANY($3::text[])`, [...this.scope, ids]);
+    const movements = await this.manager.query(`SELECT id,line_id,variant_id,warehouse_id,sequence,held_units,debited_units,
+        released_units,reason,source_revision,job_id,created_at FROM amazon_fbm_movement
+      WHERE environment=$1 AND seller_id=$2 AND line_id=ANY($3::text[]) ORDER BY line_id,sequence`, [...this.scope, ids]);
+    const applied = new Map(states.map((r) => [r.line_id, r]));
+    return { ...row.data,
+      lines: row.data.lines.map((l) => ({ ...l, held_units: applied.get(l.id)?.held_units ?? 0, debited_units: applied.get(l.id)?.debited_units ?? 0 })),
+      movements: movements.map((m) => ({ ...m, source_revision: m.source_revision.toISOString(), created_at: m.created_at.toISOString() })) };
+  }
 }
 module.exports = { Projections };

@@ -9,10 +9,7 @@ const order = (id = "amazon-1", lines = [{ amazon_order_item_id: "item-1", selle
 const offer = (sku = "EXACT", market = "market-1") => ({ seller_sku: sku, marketplace_id: market, asin: "B-SYNTHETIC", price: { amount: "10.00", currency: "EUR" }, observed_quantity: 5 });
 async function database(t) {
   const pg = postgres(t);
-  const db = await new DataSource({ ...pg.options, migrations: [
-    path.resolve(__dirname, "../dist/migrations/1760000000000-amazon-fbm-foundation.js"),
-    path.resolve(__dirname, "../dist/migrations/1760000001000-amazon-fbm-projections.js"),
-  ] }).initialize();
+  const db = await new DataSource({ ...pg.options, migrations: [path.resolve(__dirname, "../dist/migrations/*.js")] }).initialize();
   t.after(() => db.destroy());
   await db.runMigrations();
   // Host legacy stock table seam; only the real columns the read adapter consumes.

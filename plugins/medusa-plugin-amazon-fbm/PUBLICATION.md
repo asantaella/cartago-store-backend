@@ -35,10 +35,21 @@ appears as a `stock` job in `running` state whose lease expires at the retry tim
 
 Issues carry only a code and a fixed message: no credentials, headers or bodies.
 
+## Unexplained drops
+
+Each verified write records the quantity left on Amazon. When a later live read
+is lower than that (or than an in-flight write), the drop time is stored and
+increases are deferred until an `orders` intake created after the drop completes
+cleanly for that market. The publisher queues that intake itself, keyed
+`publication-intake:<market>:<drop time>`. If the intake fails, the same key is
+not requeued: the next scheduled or operator poll clears the drop. Reductions
+are never held back.
+
 ## Residual risk
 
-A sale on Amazon after the last order intake and before the live read is not
-visible: an increase can overstate stock until the next intake lowers it.
+A sale on Amazon after the last order intake that leaves the live quantity
+unchanged (for example, our in-flight write lands after it) is not visible: an
+increase can overstate stock until the next intake lowers it.
 
 ## Check
 

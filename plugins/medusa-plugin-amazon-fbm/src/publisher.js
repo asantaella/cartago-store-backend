@@ -130,6 +130,25 @@ async function increaseAllowed(service, variantId, offer) {
     !latest.result.issues?.some(i => ['order_rejected', 'read_refresh_failed'].includes(i.code)));
 }
 
+// True once an orders intake created after the unexplained drop captured the
+// market cleanly, so any sale behind that drop is already in Medusa stock.
+async function intakeAfter(service, market, since) {
+  const rows = await service.activeManager_.query(`SELECT 1 FROM amazon_fbm_job WHERE environment=$1 AND seller_id=$2
+    AND kind IN ('orders','reconciliation') AND created_at > $4::timestamptz AND status IN ('completed','partially_completed')
+    AND (marketplace_results->$3->>'captured')::boolean IS TRUE
+    AND NOT coalesce(marketplace_results->$3->'issues' @> '[{"code":"order_rejected"}]', false)
+    AND NOT coalesce(marketplace_results->$3->'issues' @> '[{"code":"read_refresh_failed"}]', false) LIMIT 1`,
+  [...scope(service), market, since]);
+  return rows.length > 0;
+}
+
+// Queues one orders read for the market per unexplained drop (idempotent key).
+async function requestIntake(service, market, since) {
+  await service.activeManager_.query(`INSERT INTO amazon_fbm_job(id,environment,seller_id,kind,marketplace_id,idempotency_key)
+    VALUES($1,$2,$3,'orders',$4,$5) ON CONFLICT (environment,seller_id,idempotency_key) DO NOTHING`,
+  [randomUUID(), ...scope(service), market, `publication-intake:${market}:${since}`]);
+}
+
 function classify(error) {
   const code = messages[error.code] ? error.code : 'amazon_unavailable';
   if (error.status === 404) return { kind: 'permanent', code: 'offer_not_found' };
@@ -147,12 +166,20 @@ async function publishOffer(service, context, item, phase) {
   const key = JSON.stringify([offer.market, offer.sku]);
   const sent = row.submissions[key];
   const save = async () => {
-    const [rows] = await service.activeManager_.query(`UPDATE amazon_fbm_publication SET submissions=$5::jsonb,last_submitted_quantity=$6
-      WHERE environment=$1 AND seller_id=$2 AND variant_id=$3 AND locked_token=$4 RETURNING variant_id`,
-    [...scope(service), row.variant_id, context.token, JSON.stringify(row.submissions), row.last_submitted_quantity]);
+    const [rows] = await service.activeManager_.query(`UPDATE amazon_fbm_publication SET submissions=$5::jsonb,last_submitted_quantity=$6,
+      observations=$7::jsonb WHERE environment=$1 AND seller_id=$2 AND variant_id=$3 AND locked_token=$4 RETURNING variant_id`,
+    [...scope(service), row.variant_id, context.token, JSON.stringify(row.submissions), row.last_submitted_quantity,
+      JSON.stringify(row.observations)]);
     if (!rows.length) throw leaseLost();
   };
-  const verified = async () => { delete row.submissions[key]; await save(); return { kind: 'verified' }; };
+  // A verified own write is the new remote baseline for drop detection.
+  const verified = async () => {
+    delete row.submissions[key];
+    row.observations = row.observations || {};
+    row.observations[key] = { quantity: offer.target, drop_at: row.observations[key]?.drop_at ?? null };
+    await save();
+    return { kind: 'verified' };
+  };
 
   await context.renew();
   let live;
@@ -160,6 +187,18 @@ async function publishOffer(service, context, item, phase) {
   catch (error) { return classify(error); }
   if (live.quantity === null) return { kind: 'permanent', code: 'fbm_availability_missing' };
   item.observed = live.quantity;
+  // A live quantity below what was last seen or sent, with no own write to
+  // explain it, is an unpolled Amazon sale: remember when it was first seen.
+  row.observations = row.observations || {};
+  const seen = row.observations[key];
+  const expected = sent ? sent.quantity : seen?.quantity;
+  let dropAt = seen?.drop_at || null;
+  if (expected !== undefined && expected !== null && live.quantity < expected && !dropAt) {
+    dropAt = (await service.activeManager_.query('SELECT clock_timestamp() AS now'))[0].now.toISOString();
+  }
+  row.observations[key] = { quantity: live.quantity, drop_at: dropAt };
+  if (dropAt && await intakeAfter(service, offer.market, dropAt)) row.observations[key].drop_at = dropAt = null;
+  await save();
   if (live.quantity === offer.target && (!sent || sent.quantity === offer.target)) return verified();
   if (sent && sent.quantity === offer.target && !sent.resend && sent.checks < VERIFY_BEFORE_RESEND) {
     sent.checks++;
@@ -169,6 +208,10 @@ async function publishOffer(service, context, item, phase) {
   // A write still in flight may yet apply, so the lower value is the baseline.
   if (offer.target > Math.min(live.quantity, sent?.quantity ?? live.quantity)) {
     if (phase === 'reduce') return { kind: 'increase' };
+    if (dropAt) {
+      await requestIntake(service, offer.market, dropAt);
+      return { kind: 'deferred', code: 'increase_deferred' };
+    }
     if (!await increaseAllowed(service, row.variant_id, offer)) return { kind: 'deferred', code: 'increase_deferred' };
   }
 

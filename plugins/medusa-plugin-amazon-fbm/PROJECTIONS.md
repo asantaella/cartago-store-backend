@@ -55,8 +55,9 @@ unrelated lines.
 the read worker and activation review apply through the ledger. An oversale
 incident blocks publication only; it does not quarantine lines. With
 `writes_active`, demand already applied to checkout stock is not subtracted
-again and lines carry no `dry_run_*` issues. Line `held_units`, `debited_units`
-and `movements` are still not projected; the ledger is the record.
+again and lines carry no `dry_run_*` issues. `order(id)` overlays each line's
+`held_units` and `debited_units` from the ledger and returns its immutable
+`movements`; list views do not.
 
 A capture with rejected orders keeps the previous `last_success_at` and stores
 `issues` on the poll, as do intake conflicts, so publication does not raise
