@@ -2390,7 +2390,24 @@
             "description": "ISO 8601 UTC timestamp; offsets other than Z are not accepted."
           },
           "total": {
-            "$ref": "#/components/schemas/Money"
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "amount",
+              "currency"
+            ],
+            "properties": {
+              "amount": {
+                "type": "string",
+                "pattern": "^\\d+(?:\\.\\d+)?$",
+                "description": "Decimal amount, never binary floating point."
+              },
+              "currency": {
+                "type": "string",
+                "pattern": "^[A-Z]{3}$"
+              }
+            },
+            "nullable": true
           },
           "line_count": {
             "type": "integer",
