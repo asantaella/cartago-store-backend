@@ -10,7 +10,7 @@ S5 Admin: GET/PATCH /settings (cannot enable writes directly), PATCH /variants/{
 T1 S2 delegated parallel (writer trigger a) client availability write + readback, mock write behaviors, outbox, publisher worker, buffer overrides route, variant subscriber. Risk 3,4,5. done 85ccfec
 T2 S3-S5 delegated parallel (writer trigger a) settings, activation preview/confirm, active intake through ledger, scheduled enqueue, connection check, job retry, advisories. Risk 1,2,4. done 34b0aa5 (seam fixes inline: resolution worker re-authorizes and locks settings; scheduler test handler)
 T3 S1 inline after T1+T2: wiring, end-to-end acceptance table against the mock, docs. done a340026, 96b14aa
-T4 S1-S5 inline: independent verification, review, commits. in progress
+T4 S1-S5 inline: independent verification (3 rounds, closed), review, commits. in progress: native review pending
 ## Log
 L1 go
 L2 Context: assistant proposed "phase 4 covers publishing stock to Amazon, scheduled polling and reconciliation, and controlled activation"; user replied "go" (2026-12-26).
@@ -18,3 +18,7 @@ L3 T1/T2 writers returned GREEN; seam fixes applied inline in 34b0aa5.
 L4 T3 acceptance found defect A (order detail had empty movements; fixed in projections.order) and defect B (an unexplained Amazon drop allowed an increase before the sale was polled; fixed with per-offer observation baseline, drop_at and a publisher-queued intake). a340026.
 L5 Full-suite flakiness: widened sp-api timeouts, bounded publisher retry loop, reconciliation now scheduled by elapsed interval instead of 30-minute buckets (product fix; buckets enqueued early). npm test 135/135 three consecutive runs. 96b14aa.
 L6 Open points: resolving an oversale does not queue publication; publisher does not update offer sync_status/target; parked retry jobs show running; "current intake" is 15 min; active mode reported as `live`; warehouse defaults to `default`; a confirm with a ledger conflict fails as a whole; a failed publication intake is not requeued under the same key.
+L7 Independent verification round 1 (on 48bce41): blockers B1 uncaptured orders debited unreviewed after activation, B2 increase over an unpolled sale at first publication, B3 stock retry did nothing, B4 cancel skipped after re-activation with a later cutoff, B5 global buffer change not published. Fixed in 185c3dc with regression rows in test/acceptance.test.js.
+L8 Round 2: B3-B5 closed; residuals in B1 (cutoff earlier than captured) and B2 (old observations on re-activation) fixed in 57c0a81 (RED then GREEN); drop clearing anchored on the requested intake job (WSL clock-step flake); pg_ctl timeout 90 s.
+L9 Round 3: residuals closed; new blocker from clearing in-flight submissions at confirm fixed in the next commit (RED then GREEN). npm test 145/145 three consecutive runs.
+L10 Non-blocking from verification: retry replay with the same key requeues failed variants again; orders placed between capture and preview are post-baseline sales; a stock job running across deactivate and confirm could write old observations back; a history_cutoff PATCH between a capture's fetch and commit records a cutoff the fetch did not cover; the read worker does not recheck the requesting admin grant before active intake.
