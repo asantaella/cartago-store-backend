@@ -1,6 +1,9 @@
 const { TransactionBaseService } = require("@medusajs/medusa/dist/interfaces/transaction-base-service");
 const { randomUUID } = require("node:crypto");
 
+const { Projections } = require("./projections");
+const { createClient } = require("./sp-api");
+
 const permissions = ["amazon_fbm.read", "amazon_fbm.pii", "amazon_fbm.manage"];
 function failure(status, code) {
   return Object.assign(new Error(code), { status, code });
@@ -21,6 +24,25 @@ class AmazonFbmService extends TransactionBaseService {
       throw failure(400, "invalid_scope");
     }
     this.scope_ = [options.environment, options.seller_id];
+    this.fbmOptions = {
+      environment: options.environment,
+      seller_id: options.seller_id,
+      marketplace_ids: options.marketplace_ids ?? (options.environment === "mock" ? ["market-1"] : []),
+      history_cutoff: options.history_cutoff || new Date(Date.now() - 30 * 86400000).toISOString(),
+      default_buffer: options.default_buffer ?? 0,
+    };
+    // A grant check or a local summary read must not need provider credentials.
+    let client;
+    const provider = () => client ??= createClient(options);
+    this.fbmClient = {
+      orders: (...args) => provider().orders(...args),
+      offers: (...args) => provider().offers(...args),
+      customer: (...args) => provider().customer(...args),
+    };
+  }
+
+  projections(manager = this.activeManager_) {
+    return new Projections(manager, this.fbmOptions);
   }
 
   // The caller must pass the identity established by Medusa Admin authentication,
