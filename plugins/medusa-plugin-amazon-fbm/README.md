@@ -89,7 +89,11 @@ database lock is held across a remote call because the worker fetches before its
 The token fences these database updates, not arbitrary future stock or HTTP
 side effects. Later workers must recheck ownership/generation in the same
 transaction as local effects and implement durable transition idempotency;
-remote writes need their own serialization and reconciliation. Read jobs checkpoint each marketplace. There is no stock worker.
+remote writes need their own serialization and reconciliation. Read jobs checkpoint each marketplace. The read
+worker claims a 300-second lease and renews it before each remote fetch and
+before capture; if renewal fails it stops with `lease_lost` without capturing.
+It does not renew during a fetch, so a single fetch longer than the lease is
+still lost. There is no stock worker.
 
 ## Verification
 

@@ -203,12 +203,14 @@ test('expiry during capture rolls back persisted projection effects before a new
   const { runOnce } = require('../src/admin');
   await f.db.query('CREATE TABLE fixture_projection_capture (id text PRIMARY KEY)');
   const pending = await f.request('/jobs', { method: 'POST', headers: { 'Idempotency-Key': 'rollback-1' }, body: { kind: 'orders', marketplace_id: 'market-1' } });
-  f.service.fbmClient.orders = async () => {
-    await f.db.query(`UPDATE amazon_fbm_job SET lease_expires_at=clock_timestamp()+interval '250 milliseconds' WHERE id=$1`, [pending.body.id]);
-    return [];
-  };
+  const renewJob = f.service.renewJob;
   const original = f.service.projections;
   let delay = true;
+  f.service.renewJob = async (...args) => {
+    const renewed = await renewJob.apply(f.service, args);
+    if (delay) await f.db.query(`UPDATE amazon_fbm_job SET lease_expires_at=clock_timestamp()+interval '250 milliseconds' WHERE id=$1`, [pending.body.id]);
+    return renewed;
+  };
   f.service.projections = (manager = f.service.activeManager_) => ({
     ...original(manager),
     refresh: async () => {
@@ -249,4 +251,63 @@ test('Admin routes answer CORS preflight for configured admin origins only', asy
   const foreign = await f.request('/orders', { method: 'OPTIONS', auth: false, headers: { Origin: 'http://evil.test', 'Access-Control-Request-Method': 'GET' } });
   assert.equal(foreign.headers['access-control-allow-origin'], undefined);
   assert.equal((await f.request('/orders', { auth: false, headers: { Origin: 'http://localhost:7001' } })).status, 401);
+});
+
+test('read leases are renewed so fetches that together outlast one lease still complete', async t => {
+  const f = await fixture(t);
+  await f.grant('read', 'manage');
+  const { runOnce } = require('../src/admin');
+  f.service.fbmOptions.marketplace_ids.push('market-2');
+  const job = await f.service.enqueueJob({ id: 'admin-test' }, { kind: 'reconciliation' }, 'long-read');
+  // Simulated clock: every fetch consumes 200 s of the 300 s lease.
+  const slow = async () => {
+    await f.db.query(`UPDATE amazon_fbm_job SET lease_expires_at=lease_expires_at-interval '200 seconds' WHERE id=$1`, [job.id]);
+    return [];
+  };
+  f.service.fbmClient.orders = slow;
+  f.service.fbmClient.offers = slow;
+  assert.equal((await runOnce(f.service)).status, 'completed');
+  assert.equal((await f.request(`/jobs/${job.id}`)).body.attempts, 1);
+});
+
+test('a rejected order leaves the read job partially completed with a sanitized issue', async t => {
+  const f = await fixture(t);
+  await f.grant('read', 'manage');
+  const { runOnce } = require('../src/admin');
+  await f.db.query('CREATE TABLE product_variant (id text PRIMARY KEY, sku text, inventory_quantity integer NOT NULL, deleted_at timestamptz)');
+  delete f.service.projections;
+  const order = (id, sku) => ({ amazon_order_id: id, marketplace_id: 'market-1', status: 'pending',
+    purchased_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-02T00:00:00Z', total: null,
+    lines: [{ amazon_order_item_id: 'item', seller_sku: sku, ordered_units: 1, shipped_units: 0, confirmed_canceled_units: 0 }] });
+  f.service.fbmClient.orders = async () => [order('SECRET-BAD', ''), order('good', 'SKU')];
+  const job = await f.service.enqueueJob({ id: 'admin-test' }, { kind: 'orders', marketplace_id: 'market-1' }, 'bad-order');
+  assert.equal((await runOnce(f.service)).status, 'partially_completed');
+  const read = (await f.request(`/jobs/${job.id}`)).body;
+  assert.ok(read.issues.some(issue => issue.code === 'order_rejected'));
+  assert.ok(!JSON.stringify(read).includes('SECRET'));
+  assert.deepEqual((await f.request('/orders')).body.items.map(item => item.amazon_order_id), ['good']);
+});
+
+test('a slower offer job that started first cannot overwrite the newer observed quantity', async t => {
+  const f = await fixture(t);
+  await f.grant('read', 'manage');
+  const { runOnce } = require('../src/admin');
+  await f.db.query('CREATE TABLE product_variant (id text PRIMARY KEY, sku text, inventory_quantity integer NOT NULL, deleted_at timestamptz)');
+  delete f.service.projections;
+  const offers = observed_quantity => [{ seller_sku: 'SKU', marketplace_id: 'market-1', asin: null, price: null, observed_quantity }];
+  let started, release;
+  const fetching = new Promise(resolve => { started = resolve; });
+  const released = new Promise(resolve => { release = resolve; });
+  f.service.fbmClient.offers = async () => { started(); await released; return offers(3); };
+  const enqueue = key => f.service.enqueueJob({ id: 'admin-test' }, { kind: 'offers', marketplace_id: 'market-1' }, key);
+  await enqueue('older');
+  const older = runOnce(f.service);
+  await fetching;
+  await new Promise(resolve => setTimeout(resolve, 5));
+  f.service.fbmClient.offers = async () => offers(9);
+  await enqueue('newer');
+  await runOnce(f.service);
+  release();
+  await older;
+  assert.equal((await f.request('/products')).body.items[0].observed_quantity, 9);
 });
