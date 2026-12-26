@@ -286,8 +286,9 @@ async function saveRow(service, manager, token, row, outcomes, observed) {
       const backoff = Math.min(MAX_RETRY_MS, base * 2 ** (attempts - 1) + Math.floor(Math.random() * base));
       delay = Math.max(backoff, ...outcomes.map(o => o.retryAfter || 0));
     }
-  } else if ((first = has('deferred'))) { status = 'pending'; attempts = row.attempts; delay = service.fbmOptions.publication_retry_ms ?? DEFER_MS; }
-  else if ((first = has('permanent'))) status = 'failed';
+  } else if ((first = has('permanent'))) status = 'failed';
+  // A permanent rejection wins over a deferral: otherwise the rejected write is resent every cycle.
+  else if ((first = has('deferred'))) { status = 'pending'; attempts = row.attempts; delay = service.fbmOptions.publication_retry_ms ?? DEFER_MS; }
   await manager.query(`UPDATE amazon_fbm_publication SET locked_token=NULL,locked_until=NULL,
     last_observed_quantity=coalesce($5,last_observed_quantity)
     WHERE environment=$1 AND seller_id=$2 AND variant_id=$3 AND locked_token=$4`,
