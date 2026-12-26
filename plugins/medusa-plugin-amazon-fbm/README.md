@@ -1,11 +1,11 @@
-# Amazon FBM: read-only integration with a local stock ledger
+# Amazon FBM: order intake, stock ledger and publication
 
 Node 22, Medusa 1.20.11, TypeORM 0.3.20 and PostgreSQL. Local package, no build.
-At runtime only plugin projections, simulations, jobs, incidents, incident
-reviews and access audits are written. The [stock ledger](LEDGER.md) exists and
-is tested against isolated databases, but the runtime never constructs it in
-`active` mode: no native orders, stock adjustments, publication, activation or
-dashboard UI until phase 4.
+It starts in dry-run, writing only plugin records. After an
+[activation review](ADMIN.md#activation) in the `mock` environment, order
+intake adjusts checkout stock through the [stock ledger](LEDGER.md) and
+[publication](PUBLICATION.md) updates Amazon availability. Activation in `live`
+is refused. No native orders or dashboard UI.
 
 ## Local quick start
 
@@ -13,13 +13,14 @@ dashboard UI until phase 4.
 2. In an isolated host, set `AMAZON_FBM_ENABLED=true`, `AMAZON_FBM_ENVIRONMENT=mock`,
    `AMAZON_FBM_SELLER_ID=seller-test`, `AMAZON_FBM_MARKETPLACE_IDS=market-1`.
    Default endpoint: `http://127.0.0.1:4010`. Use a separate database for development.
-3. Apply the five plugin migrations via the host migration process. Provision only
+3. Apply the seven plugin migrations via the host migration process. Provision only
    the required scoped Admin grants. To exercise matching, use an existing test variant
    with SKU `SKU-EXACT-1`. The plugin does not create missing products.
 4. With Redis scheduling available, start Medusa and enqueue a reconciliation via
    [Admin](ADMIN.md). The scheduled consumer checks once per minute for one queued job.
    Without scheduling the host must invoke `runOnce` explicitly or jobs stay pending.
-   No automatic Amazon polling or write commands are scheduled.
+   Automatic polling is scheduled only when `automation_enabled` is set in
+   [settings](ADMIN.md#settings).
 5. Inspect [proposed effects and mapping incidents](PROJECTIONS.md).
    The [OpenAPI document](contract/openapi.json) also describes future operations;
    [Admin](ADMIN.md) lists the implemented subset.
@@ -40,10 +41,10 @@ its absolute local path to `medusa-config.js`. Configure
 scope fails closed. No existing plugins or inventory providers are replaced.
 `DEV_MODE` is not supported by this package; use normal Medusa runtime mode.
 
-`capabilities()` always reports `mode: dry-run`, `inventory_writes: false`,
-`amazon_writes: false`, and `host_write_guarantees_unproven`. No environment
-variable or job can open this gate. Selecting `live` only names a scope; it
-does not itself perform a request or activate writes. Explicit reads use the configured destination.
+`capabilities()` reports `mode: dry-run`, `inventory_writes: false`,
+`amazon_writes: false` and `host_write_guarantees_unproven` until a confirmed
+activation in `mock`. No environment variable opens this gate. Selecting `live`
+only names a scope; it cannot activate writes. Explicit reads use the configured destination.
 
 Medusa discovers the checked-in `dist/services/amazon-fbm.js` entry and
 `dist/migrations/1760000000000-amazon-fbm-foundation.js` migration. The service
@@ -96,8 +97,8 @@ remote writes need their own serialization and reconciliation. Read jobs checkpo
 worker claims a 300-second lease and renews it before each remote fetch and
 before capture; if renewal fails it stops with `lease_lost` without capturing.
 It does not renew during a fetch, so a single fetch longer than the lease is
-still lost. There is no stock worker; `incident_review` jobs share the queue
-and are dispatched to the resolution worker (see [Admin](ADMIN.md)).
+still lost. `incident_review`, activation and `stock` jobs share the queue and
+are dispatched to their own workers (see [Admin](ADMIN.md)).
 
 ## Verification
 
@@ -146,5 +147,5 @@ full application startup, real warehouse validation, native inventory-module
 coverage, delivery of staged events, stock-concurrency proof, or end-to-end
 Amazon acceptance. Phase 3 therefore adds plugin-guarded atomic stock effects
 with idempotent hold, conversion and release in the [ledger](LEDGER.md),
-bypassing the unsafe host primitives. Runtime stock writes stay closed until
-the phase 4 activation decision.
+bypassing the unsafe host primitives. Runtime stock writes open only through
+the activation review, and only in `mock`.

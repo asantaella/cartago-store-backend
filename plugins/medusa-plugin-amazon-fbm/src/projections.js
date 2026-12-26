@@ -38,6 +38,7 @@ class Projections {
     this.scope = [options.environment, options.seller_id];
     this.markets = [...new Set(options.marketplace_ids)];
     this.buffer = options.default_buffer;
+    this.active = options.writes_active === true;
     this.cutoff = timestamp(options.history_cutoff);
   }
   async rows(kind) {
@@ -84,8 +85,10 @@ class Projections {
     const variant = candidates.length === 1 ? candidates[0] : null;
     const status = candidates.length > 1 ? "ambiguous" : bound && variant?.id !== bound ? "changed" : variant ? "matched" : "missing";
     if (status !== "matched") await this.incident(market, sku, bound, `sku_${status}`, affected);
-    const existing = (await this.rows("incidents")).find((r) => r.data.seller_sku === sku && r.data.status !== "resolved" &&
+    const open = (await this.rows("incidents")).filter((r) => r.data.seller_sku === sku && r.data.status !== "resolved" &&
       (!affected || r.data.type !== "allocation" || r.data.affected_lines.some((l) => l.line_id === affected.line_id)));
+    // An oversale blocks publication only, so any other open incident is reported first.
+    const existing = open.find((r) => r.data.type !== "oversale") || open[0];
     return { variant, status, bound: bound || variant?.id || null, blocks: existing || status !== "matched" ?
       [status === "matched" && existing?.data.type === "oversale" ? issue("oversale_review_required", "An oversale incident blocks publication until manually resolved.") :
       issue(status === "matched" ? existing?.data.type === "allocation" ? "allocation_review_required" : "mapping_review_required" : `sku_${status}`, "Exact SKU mapping requires explicit manual review.")] : [] };
@@ -147,6 +150,7 @@ class Projections {
       }, { ...old?.state, observation_missing: false, observed_at: observedAt }, id);
     }
     const demand = new Map();
+    const intake = [];
     for (const row of await this.rows("orders")) {
       const source = row.state.source;
       const bindings = row.state.bindings || {};
@@ -158,15 +162,20 @@ class Projections {
         });
         bindings[localId] = mapping.bound;
         let proposal = simulateLine(source, line, this.cutoff);
-        if (mapping.blocks.length && proposal.effect !== "informational") proposal = { effect: "review_required", units: 0,
-          status: mapping.blocks[0].code === "allocation_review_required" ? "review_required" : "quarantined", issues: mapping.blocks };
+        const blocks = mapping.blocks.filter((b) => b.code !== "oversale_review_required");
+        if (blocks.length && proposal.effect !== "informational") proposal = { effect: "review_required", units: 0,
+          status: blocks[0].code === "allocation_review_required" ? "review_required" : "quarantined", issues: blocks };
         if (proposal.status === "review_required") await this.incident(row.marketplace_id, line.seller_sku, mapping.bound, proposal.issues[0].code, {
           order_id: row.id, line_id: localId, outstanding_units: Math.max(0, (line.ordered_units || 0) - line.confirmed_canceled_units), shortage_units: 0,
         });
-        if (mapping.variant && ["hold", "debit"].includes(proposal.effect)) demand.set(mapping.variant.id, (demand.get(mapping.variant.id) || 0) + proposal.units);
+        if (row.marketplace_id === marketplace_id) intake.push({ order_id: row.id, line_id: localId, order: source, line,
+          variant_id: mapping.status === "matched" ? mapping.variant.id : null, blocks });
+        // Active demand is already applied to checkout stock and must not be subtracted again.
+        if (!this.active && mapping.variant && ["hold", "debit"].includes(proposal.effect)) demand.set(mapping.variant.id, (demand.get(mapping.variant.id) || 0) + proposal.units);
         const { _missing, ...publicLine } = line;
         lines.push({ id: localId, ...publicLine, variant_id: mapping.status === "matched" ? mapping.variant.id : null,
-          held_units: 0, debited_units: 0, status: proposal.status, issues: proposal.issues });
+          held_units: 0, debited_units: 0, status: proposal.status,
+          issues: this.active ? proposal.issues.filter((i) => !i.code.startsWith("dry_run_")) : proposal.issues });
         await this.manager.query(`INSERT INTO amazon_fbm_simulation(id,environment,seller_id,line_id,source_revision,proposed_effect,units)
           VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
         [randomUUID(), ...this.scope, localId, source.updated_at, proposal.effect, proposal.units]);
@@ -178,6 +187,7 @@ class Projections {
         tracking: { status: "unavailable", observed_at: null }, movements: [], issues,
       }, { ...row.state, bindings }, row.id);
     }
+    const overrides = await this.buffers();
     for (const row of await this.rows("offers")) {
       const mapping = await this.match(row.data.seller_sku, row.state.binding, row.marketplace_id);
       const blocks = [...mapping.blocks, ...(row.state.observation_missing ? [issue("offer_not_observed", "Existing offer was absent from the complete offer read.")] : [])];
@@ -185,19 +195,35 @@ class Projections {
       if (mapping.variant && (demand.get(mapping.variant.id) || 0) > mapping.variant.inventory_quantity) {
         blocks.push(issue("simulated_shortage", "Dry-run demand exceeds checkout stock; no oversale applied."));
       }
-      const data = { ...row.data, variant_id: mapping.status === "matched" ? mapping.variant.id : null,
+      const override = mapping.status === "matched" ? overrides.get(mapping.variant.id) : undefined;
+      const effective = override?.buffer ?? this.buffer;
+      const data = { ...row.data, buffer_override: override?.buffer ?? null, effective_buffer: effective, variant_id: mapping.status === "matched" ? mapping.variant.id : null,
         match_status: mapping.status, sync_status: blocks.length ? "blocked" : "never_synced", blocks,
-        buffer_version: mapping.status === "matched" ? 1 : null,
-        target_quantity: unsafe ? null : Math.max(0, mapping.variant.inventory_quantity - (demand.get(mapping.variant.id) || 0) - this.buffer) };
+        buffer_version: mapping.status === "matched" ? override?.version ?? 1 : null,
+        target_quantity: unsafe ? 0 : Math.max(0, mapping.variant.inventory_quantity - (demand.get(mapping.variant.id) || 0) - effective) };
       await this.put("offers", row.identity, row.marketplace_id, data, { ...row.state, binding: mapping.bound }, row.id);
     }
-    if (orders !== undefined) await this.put("polls", marketplace_id, marketplace_id, { last_success_at: new Date().toISOString() });
+    // A capture that rejected orders is not a successful poll: publication must not raise stock on it.
+    if (orders !== undefined) await this.recordPoll(marketplace_id,
+      rejected ? [issue("order_rejected", "Some orders were rejected and not captured.")] : []);
     const requested = (await this.rows("orders")).filter((r) => r.marketplace_id === marketplace_id);
     const quarantined = requested.flatMap((r) => r.data.lines).filter((l) => ["quarantined", "review_required"].includes(l.status));
     const blockedOffers = (await this.rows("offers")).filter((r) => r.marketplace_id === marketplace_id && r.data.sync_status === "blocked");
     const issues = [...new Map([...quarantined.flatMap((l) => l.issues), ...blockedOffers.flatMap((r) => r.data.blocks),
       ...(rejected ? [issue("order_rejected", "Some orders were rejected and not captured.")] : [])].map((i) => [i.code, i])).values()];
-    return { orders: orders?.length || 0, offers: offers?.length || 0, rejected_orders: rejected, quarantined: quarantined.length, blocked_offers: blockedOffers.length, issues };
+    return { orders: orders?.length || 0, offers: offers?.length || 0, rejected_orders: rejected, quarantined: quarantined.length, blocked_offers: blockedOffers.length, issues, intake };
+  }
+  // Per-variant overrides, once the publication migration has created them.
+  async buffers() {
+    const [{ present }] = await this.manager.query("SELECT to_regclass('amazon_fbm_variant_buffer') IS NOT NULL AS present");
+    const rows = present ? await this.manager.query(
+      "SELECT variant_id,buffer,version FROM amazon_fbm_variant_buffer WHERE environment=$1 AND seller_id=$2", this.scope) : [];
+    return new Map(rows.map((r) => [r.variant_id, r]));
+  }
+  async recordPoll(marketplace_id, issues) {
+    const old = (await this.rows("polls")).find((r) => r.identity === marketplace_id);
+    const last_success_at = issues.length ? old?.data.last_success_at ?? null : new Date().toISOString();
+    await this.put("polls", marketplace_id, marketplace_id, { last_success_at, issues });
   }
   async page(kind, query, sorts, enums = {}, dates = false) {
     if (!query || typeof query !== "object" || Array.isArray(query)) throw failure(400, "invalid_query");

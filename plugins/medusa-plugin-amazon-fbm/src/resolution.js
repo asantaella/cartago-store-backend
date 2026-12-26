@@ -115,6 +115,10 @@ async function runResolution(service, job) {
     await manager.query('SAVEPOINT fbm_review');
     try {
       if (!command) throw failure(409, 'review_missing');
+      // The requester must still hold manage when the review runs, and the mode
+      // is re-read inside this transaction before any ledger effect.
+      await service.withTransaction(manager).authorize({ id: command.actor }, ['amazon_fbm.manage']);
+      await service.loadSettings?.(manager, 'FOR SHARE');
       const row = await lockIncident(service, manager, command.incident_id);
       const incident = row.data;
       check(incident, command.request);

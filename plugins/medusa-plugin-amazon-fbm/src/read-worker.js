@@ -6,12 +6,64 @@ const LEASE_SECONDS = 300;
 // Incident reviews share the queue and are dispatched to their own worker.
 const sanitizedIssue = () => ({ code: 'read_refresh_failed', message: 'A marketplace refresh could not be completed.' });
 
+const conflictIssue = code => ({ code, message: 'A stock transition could not be applied and requires review.' });
+const transitions = ['pending', 'unshipped', 'partially_shipped', 'shipped', 'canceled'];
+
+// Applies captured order lines to checkout stock inside the fenced capture transaction.
+async function applyIntake(service, manager, job, marketplace, input, summary, settings) {
+  const changed = new Set();
+  const conflicts = new Map();
+  for (const { order_id, line_id, order, line, variant_id, blocks } of input.orders ? summary?.intake || [] : []) {
+    if (!variant_id || blocks.length || line._missing || line.ordered_units === null || !transitions.includes(order.status) ||
+        order.purchased_at < service.fbmOptions.history_cutoff) continue;
+    // Orders already closed at the activation baseline never had, and never get, a stock effect.
+    if (['shipped', 'canceled'].includes(order.status) && Date.parse(order.purchased_at) < settings.activated_at.getTime()) {
+      const [known] = await manager.query(`SELECT 1 FROM amazon_fbm_ledger_line
+        WHERE environment=$1 AND seller_id=$2 AND line_id=$3`, [...scope(service), line_id]);
+      if (!known) continue;
+    }
+    await manager.query('SAVEPOINT fbm_line');
+    try {
+      const result = await service.ledger.apply(manager, { order_id, line_id, variant_id, marketplace_id: marketplace,
+        seller_sku: line.seller_sku, order_status: order.status, source_revision: order.updated_at, ordered_units: line.ordered_units,
+        shipped_units: line.shipped_units, confirmed_canceled_units: line.confirmed_canceled_units, job_id: job.id });
+      for (const id of result.changed_variant_ids) changed.add(id);
+      if (result.status === 'stale') conflicts.set('stale', conflictIssue('stale'));
+      await manager.query('RELEASE SAVEPOINT fbm_line');
+    } catch (error) {
+      if (!error.status || error.status >= 500) throw error;
+      await manager.query('ROLLBACK TO SAVEPOINT fbm_line');
+      conflicts.set(error.code, conflictIssue(error.code));
+    }
+  }
+  const issues = [...conflicts.values()];
+  // Recalculate offers from the stock just applied.
+  if (changed.size) await service.projections(manager).refresh({ marketplace_id: marketplace });
+  if (issues.length) {
+    await manager.query(`UPDATE amazon_fbm_projection SET data=jsonb_set(data,'{issues}',coalesce(data->'issues','[]'::jsonb)||$4::jsonb)
+      WHERE environment=$1 AND seller_id=$2 AND kind='polls' AND identity=$3`, [...scope(service), marketplace, JSON.stringify(issues)]);
+  }
+  if (changed.size) await service.queuePublication(manager, [...changed], 'intake');
+  // Reconciliation also repairs publications missed by events.
+  if (job.kind === 'reconciliation') {
+    const offers = await manager.query(`SELECT DISTINCT data->>'variant_id' AS id FROM amazon_fbm_projection
+      WHERE environment=$1 AND seller_id=$2 AND kind='offers' AND marketplace_id=$3 AND data->>'variant_id' IS NOT NULL`,
+    [...scope(service), marketplace]);
+    if (offers.length) await service.queuePublication(manager, offers.map(offer => offer.id), 'reconciliation');
+  }
+  return issues;
+}
+
 // One durable claim per invocation. HTTP reads happen before the transaction;
 // the database lease fences projection capture, checkpointing and completion.
 async function runOnce(service) {
   const job = await service.claimJob(`fbm-read-${randomUUID()}`, LEASE_SECONDS);
   if (!job) return null;
+  // Every worker follows the persisted settings, including the ledger mode.
+  const { activation_revision: revision } = await service.loadSettings(service.activeManager_);
   if (job.kind === 'incident_review') return require('./resolution').runResolution(service, job);
+  if (job.kind.startsWith('activation_')) return require('./activation').runActivation(service, job);
+  if (job.kind === 'stock') return service.runPublication(job);
   const options = service.fbmOptions;
   const markets = job.marketplace_id ? [job.marketplace_id] : options.marketplace_ids;
   const results = { ...(job.marketplace_results || {}) };
@@ -29,8 +81,17 @@ async function runOnce(service) {
       [...scope(service), job.id, job.lease_token]);
       if (!locked.length) throw leaseLost();
       let summary;
-      if (!readError) summary = await service.projections(manager).refresh(input);
       const captureIssues = [];
+      if (!readError) {
+        // Same lock order as activation: projections first, then the settings row.
+        await manager.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))', scope(service));
+        const settings = await service.loadSettings(manager, 'FOR SHARE');
+        summary = await service.projections(manager).refresh(input);
+        // Mode and generation are rechecked here, immediately before any side effect.
+        if (service.writesActive() && settings.activation_revision === revision) {
+          captureIssues.push(...await applyIntake(service, manager, job, marketplace, input, summary, settings));
+        }
+      }
       if (summary?.rejected_orders > 0) captureIssues.push({ code: 'order_rejected', message: 'Some orders were rejected and not captured.' });
       if (summary?.quarantined > 0) captureIssues.push({ code: 'projection_review_required', message: 'Some captured lines or offers require review.' });
       results[marketplace] = { captured: !readError, issues: readError ? [sanitizedIssue()] : captureIssues };
