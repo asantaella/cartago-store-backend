@@ -33,8 +33,10 @@ class AmazonFbmService extends TransactionBaseService {
     this.scope_ = [options.environment, options.seller_id];
     // Live writes need an explicit authorization that names this exact seller. It is held
     // outside fbmOptions so no settings row or option refresh can grant it.
-    const liveAuthorized = options.environment === "live" && options.live_writes_authorized_for === options.seller_id;
-    this.writesPermitted_ = () => options.environment === "mock" || liveAuthorized;
+    // Decided once: later changes to the options object grant nothing.
+    const permitted = options.environment === "mock" ||
+      (options.environment === "live" && options.live_writes_authorized_for === options.seller_id);
+    this.writesPermitted_ = () => permitted;
     this.fbmOptions = {
       environment: options.environment,
       seller_id: options.seller_id,

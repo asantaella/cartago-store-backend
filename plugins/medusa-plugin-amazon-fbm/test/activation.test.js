@@ -230,6 +230,41 @@ test('live activation opens only with an authorization naming the configured sel
   assert.equal(h.service.writesActive(), false, 'the authorization covers only its own seller scope');
 });
 
+test('changing plugin options after construction cannot open live writes', () => {
+  const options = { environment: 'live', seller_id: 'seller-test' };
+  const service = new AmazonFbm({ manager: {} }, options);
+  service.settings_ = { mode: 'active' };
+  Object.assign(options, { environment: 'mock', live_writes_authorized_for: 'seller-test' });
+  assert.equal(service.writesActive(), false);
+});
+
+test('with settings already active, the live authorization resumes writes without a new review (runbook)', async t => {
+  const h = await setup(t, { environment: 'live', live_writes_authorized_for: 'seller-test' });
+  await h.read('reconciliation');
+  await h.db.query("UPDATE amazon_fbm_settings SET mode='active', activated_at=clock_timestamp()-interval '10 days'");
+  h.amazon.orders = [order('o', 'pending', [line('a')])];
+  await h.read('orders');
+  assert.equal(h.service.writesActive(), true);
+  assert.equal(await h.stock(), 18);
+});
+
+test('a cancellation seen during a rollback is applied by the ledger after re-activation (runbook)', async t => {
+  const h = await setup(t);
+  await h.activate();
+  const now = () => new Date().toISOString();
+  h.amazon.orders = [order('o', 'pending', [line('a')], { purchased_at: now(), updated_at: now() })];
+  await h.read('orders');
+  assert.equal(await h.stock(), 18);
+  const { version } = await h.settings();
+  await h.ok('PATCH', '/settings', '/settings', { expected_version: version, mode: 'dry_run' });
+  h.amazon.orders = [order('o', 'canceled', [line('a', { confirmed_canceled_units: 2 })], { purchased_at: h.amazon.orders[0].purchased_at, updated_at: now() })];
+  await h.read('reconciliation');
+  assert.equal(await h.stock(), 18, 'dry-run changes no stock');
+  await h.activate();
+  await h.read('reconciliation');
+  assert.equal(await h.stock(), 20, 'released once by the ledger; a manual correction would double it');
+});
+
 test('the live authorization has no effect in the mock environment', async t => {
   const h = await setup(t, { live_writes_authorized_for: 'other-seller' });
   await h.activate();

@@ -52,10 +52,13 @@ it cannot activate writes. Explicit reads use the configured destination.
 `AMAZON_FBM_LIVE_WRITES_AUTHORIZED_FOR` (option `live_writes_authorized_for`)
 must equal `AMAZON_FBM_SELLER_ID` exactly for activation and writes in `live`.
 Any other value, or none, keeps the refusal: confirmation returns 409 and a
-settings row edited to `active` still writes nothing. The value only permits an
-[activation review](ADMIN.md#activation); it activates nothing itself and is
-ignored in `mock`. It is read at startup; removing it and restarting stops live
-writes. Set it only after the [runbook](RUNBOOK.md) checklist is complete.
+settings row edited to `active` still writes nothing. The value permits writes;
+the settings mode decides whether they happen. With settings in `dry_run` it
+activates nothing until an [activation review](ADMIN.md#activation) is
+confirmed, but with settings already `active` writes resume at startup without a
+new review. It is ignored in `mock` and read only at startup. Return settings to
+`dry_run` before removing or setting it, and set it only after the
+[runbook](RUNBOOK.md) checklist is complete.
 
 Medusa discovers the checked-in `dist/services/amazon-fbm.js` entry and
 `dist/migrations/1760000000000-amazon-fbm-foundation.js` migration. The service

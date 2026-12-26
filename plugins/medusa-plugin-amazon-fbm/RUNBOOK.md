@@ -59,8 +59,10 @@ Complete every item and record who confirmed it and when.
    in dry-run.
 2. Run in dry-run for a while and compare its reports and incidents with Seller Central. Resolve
    the open incidents.
-3. Set `AMAZON_FBM_LIVE_WRITES_AUTHORIZED_FOR` to exactly the seller ID and restart. This does
-   not activate anything by itself (see the [README](README.md#live-write-authorization)).
+3. Check that `GET /settings` reports `mode: dry_run`. Then set
+   `AMAZON_FBM_LIVE_WRITES_AUTHORIZED_FOR` to exactly the seller ID and restart. With settings in
+   dry-run this activates nothing by itself. With settings already `live`, writes would resume
+   without a review (see the [README](README.md#live-write-authorization)).
 4. Queue a `reconciliation` job (`POST /jobs`) and wait until it completes cleanly for every
    market.
 5. Within 30 minutes, run `POST /activation/preview` with the cutoff and the enabled markets,
@@ -73,9 +75,10 @@ Complete every item and record who confirmed it and when.
 
 ## 3. Roll back
 
-1. **Disable writes:** `PATCH /settings` with `{"mode":"dry_run","expected_version":…}`. New stock
-   and Amazon writes stop at once. To block writes even if a settings row is changed by hand,
-   also remove `AMAZON_FBM_LIVE_WRITES_AUTHORIZED_FOR` and restart.
+1. **Disable writes:** `PATCH /settings` with `{"mode":"dry_run","expected_version":…}` **first**.
+   New stock and Amazon writes stop at once. To block writes even if a settings row is changed by
+   hand, then remove `AMAZON_FBM_LIVE_WRITES_AUTHORIZED_FOR` and restart. Removing the variable
+   alone leaves settings `live`, and adding it back would resume writes without a review.
 2. **Outstanding requests:** in dry-run the publisher sends nothing and reads nothing back, so a
    write already accepted by Amazon may still land. Wait for Amazon to finish processing it
    (minutes), then check the affected SKUs in Seller Central.
@@ -83,7 +86,10 @@ Complete every item and record who confirmed it and when.
    Amazon orders no longer change Medusa stock. To stop sales, set the quantity to 0 or close
    the listings in Seller Central. The plugin has no command for this.
 4. **Reconcile:** queue `orders` and `reconciliation` jobs, then compare their reports with Medusa
-   stock and fix stock manually where needed.
+   stock. Correct stock by hand only for orders the ledger never held, meaning orders first seen
+   after the rollback. Do **not** hand-correct a cancellation or shipment of an order the ledger
+   already holds (it has movements): after re-activation the ledger applies that change itself,
+   and a manual correction would count it twice.
 5. **Never** delete ledger lines or movements, never edit `amazon_fbm_settings` by hand, and never
    replay simulation records.
 
@@ -92,6 +98,8 @@ Complete every item and record who confirmed it and when.
 Follow section 2 from step 4. Use a cutoff at or before the rollback, so that orders received
 while in dry-run show up as review lines. Count units you already corrected by hand as
 `already_accounted_units`. Orders that were placed and closed (shipped or cancelled) while in
-dry-run are not lines and are never debited: correct their stock by hand before you confirm. A
+dry-run are not lines and are never debited: correct their stock by hand before you confirm.
+Orders the ledger already held are not review lines either. Their changes during dry-run are
+applied after re-activation, so leave them alone (see section 3, step 4). A
 new activation starts a new baseline: earlier observations of
 Amazon quantities are discarded, while writes still in flight are read back.
