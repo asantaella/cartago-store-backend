@@ -12,7 +12,6 @@ class AmazonFbmPublication1760000005000 {
       last_observed_quantity integer CHECK (last_observed_quantity >= 0),
       last_issue jsonb,
       submissions jsonb NOT NULL DEFAULT '{}',
-      observations jsonb NOT NULL DEFAULT '{}',
       locked_token uuid, locked_until timestamptz,
       updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
       PRIMARY KEY (environment, seller_id, variant_id)
