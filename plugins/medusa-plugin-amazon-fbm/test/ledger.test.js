@@ -260,3 +260,13 @@ test("manually accounted units are recorded once without stock change; later tra
   await assert.rejects(h.db.transaction((manager) => new (require("../src/ledger").Ledger)(h.db.manager, { ...options, mode: "dry-run" })
     .account(manager, { ...decision, line_id: "line-3" })), { status: 409, code: "dry_run" });
 });
+
+test("shipped plus confirmed canceled units above ordered requires review and never increases stock", async (t) => {
+  const h = await setup(t, 10);
+  await h.apply(line("unshipped", 1, { ordered_units: 5 }));
+  assert.equal(await h.stock(), 5);
+  await assert.rejects(h.apply(line("partially_shipped", 2, { ordered_units: 5, shipped_units: 3, confirmed_canceled_units: 3 })),
+    { status: 409, code: "allocation_review_required" });
+  assert.equal(await h.stock(), 5);
+  assert.equal((await h.moves()).length, 1);
+});

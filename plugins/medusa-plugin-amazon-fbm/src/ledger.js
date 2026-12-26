@@ -34,6 +34,8 @@ class Ledger {
     if (this.mode !== "active") throw failure(409, "dry_run");
     if (!manager?.queryRunner?.isTransactionActive) throw failure(500, "transaction_required");
     const revision = validate(input);
+    // Shipped plus confirmed canceled above ordered is uncertain allocation: review, never restore.
+    if (input.shipped_units + input.confirmed_canceled_units > input.ordered_units) throw failure(409, "allocation_review_required");
     await input.fence?.(manager);
     const key = [...this.scope, input.line_id];
 

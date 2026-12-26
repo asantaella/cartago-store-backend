@@ -53,7 +53,18 @@ class Projections {
   }
   async incident(market, sku, bound, code, affected) {
     const identity = JSON.stringify([market, sku, sku === null ? affected?.line_id : null]);
-    const old = (await this.rows("incidents")).find((r) => r.identity === identity);
+    const all = await this.rows("incidents");
+    let old = all.find((r) => r.identity === identity);
+    // A line already covered by a resolved allocation review is not reopened by
+    // later refreshes. Any SKU identity problem after resolution is new work.
+    if (affected && !code.startsWith("sku_") && all.some((r) => r.marketplace_id === market && r.data.seller_sku === sku &&
+        r.data.status === "resolved" && r.data.affected_lines.some((l) => isDeepStrictEqual(l, affected)))) return;
+    if (old?.data.status === "resolved") {
+      // Keep the audited resolution as history and free the active identity.
+      await this.manager.query("UPDATE amazon_fbm_projection SET identity=$2 WHERE id=$1",
+        [old.id, JSON.stringify([...JSON.parse(identity), old.id])]);
+      old = undefined;
+    }
     const id = old?.id || randomUUID();
     const lines = [...(old?.data.affected_lines || [])];
     if (affected) {

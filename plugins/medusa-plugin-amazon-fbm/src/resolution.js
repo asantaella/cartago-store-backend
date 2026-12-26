@@ -43,6 +43,25 @@ async function lockIncident(service, manager, id) {
   return row;
 }
 
+// The reviewed exact match becomes the binding for this market's offers and
+// order lines with that SKU, so the next refresh no longer reports a change.
+async function rebind(service, manager, incident, variant) {
+  await manager.query(`UPDATE amazon_fbm_projection SET state=jsonb_set(state,'{binding}',to_jsonb($5::text))
+    WHERE environment=$1 AND seller_id=$2 AND kind='offers' AND marketplace_id=$3 AND data->>'seller_sku'=$4`,
+  [...scope(service), incident.marketplace_id, incident.seller_sku, variant]);
+  const orders = await manager.query(`SELECT id,data,state FROM amazon_fbm_projection
+    WHERE environment=$1 AND seller_id=$2 AND kind='orders' AND marketplace_id=$3`, [...scope(service), incident.marketplace_id]);
+  for (const row of orders) {
+    const bindings = { ...(row.state.bindings || {}) };
+    let changed = false;
+    for (const line of row.data.lines || []) {
+      if (line.seller_sku === incident.seller_sku && line.id in bindings && bindings[line.id] !== variant) { bindings[line.id] = variant; changed = true; }
+    }
+    if (changed) await manager.query(`UPDATE amazon_fbm_projection SET state=jsonb_set(state,'{bindings}',$2::jsonb) WHERE id=$1`,
+      [row.id, JSON.stringify(bindings)]);
+  }
+}
+
 // Queues one durable review. Identical retries return the same job; a different
 // incident or request under the same scoped key conflicts.
 async function enqueueResolution(service, actor, incidentId, body, scopedKey) {
@@ -50,14 +69,20 @@ async function enqueueResolution(service, actor, incidentId, body, scopedKey) {
   const request = parse(body);
   if (!uuid(incidentId)) throw failure(404, 'not_found');
   return service.activeManager_.transaction(async manager => {
-    const [existing] = await manager.query(`SELECT r.incident_id,r.request,j.id,j.status FROM amazon_fbm_job j
-      JOIN amazon_fbm_resolution r ON r.job_id=j.id
-      WHERE j.environment=$1 AND j.seller_id=$2 AND j.idempotency_key=$3`, [...scope(service), scopedKey]);
-    if (existing) {
-      if (existing.incident_id !== incidentId || !isDeepStrictEqual(existing.request, request)) throw failure(409, 'idempotency_conflict');
-      return { id: existing.id, status: existing.status };
-    }
+    const replay = async () => {
+      const [existing] = await manager.query(`SELECT r.incident_id,r.request,j.id,j.status FROM amazon_fbm_job j
+        JOIN amazon_fbm_resolution r ON r.job_id=j.id
+        WHERE j.environment=$1 AND j.seller_id=$2 AND j.idempotency_key=$3`, [...scope(service), scopedKey]);
+      if (existing && (existing.incident_id !== incidentId || !isDeepStrictEqual(existing.request, request))) throw failure(409, 'idempotency_conflict');
+      return existing && { id: existing.id, status: existing.status };
+    };
+    const earlier = await replay();
+    if (earlier) return earlier;
     const incident = await lockIncident(service, manager, incidentId);
+    // Concurrent identical retries serialize on the incident lock; the winner's
+    // committed job is visible to this fresh read.
+    const raced = await replay();
+    if (raced) return raced;
     check(incident.data, request);
     const id = randomUUID();
     const [inserted] = await manager.query(`INSERT INTO amazon_fbm_job(id,environment,seller_id,kind,idempotency_key)
@@ -82,6 +107,8 @@ async function runResolution(service, job) {
       if (!locked.length) throw Object.assign(new Error('lease_lost'), { code: 'lease_lost' });
     };
     await fence();
+    // Same lock as projection refresh, so a concurrent refresh cannot overwrite the resolution.
+    await manager.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))', scope(service));
     const [command] = await manager.query(`SELECT incident_id,actor,request FROM amazon_fbm_resolution
       WHERE environment=$1 AND seller_id=$2 AND job_id=$3`, [...scope(service), job.id]);
     let issue;
@@ -97,6 +124,7 @@ async function runResolution(service, job) {
           'SELECT id FROM product_variant WHERE sku=$1 AND deleted_at IS NULL', [incident.seller_sku]);
         if (candidates.length !== 1) throw failure(409, 'mapping_unresolved');
         variant = candidates[0].id;
+        await rebind(service, manager, incident, variant);
       }
       // Accounted units become ledger state only when stock writes are active.
       if (service.ledger?.mode === 'active' && variant) {
