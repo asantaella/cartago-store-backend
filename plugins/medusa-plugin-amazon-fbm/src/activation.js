@@ -110,7 +110,7 @@ async function enqueueActivation(service, actor, kind, body, scopedKey) {
     }
     const settings = await service.loadSettings(manager, 'FOR SHARE');
     if (confirming) {
-      if (service.fbmOptions.environment === 'live') throw failure(409, 'live_activation_not_authorized');
+      if (!service.writesPermitted()) throw failure(409, 'live_activation_not_authorized');
       const found = await findSnapshot(service, manager, request.snapshot_id);
       const current = await review(service, manager, found.snapshot, settings);
       check(found, current.lines, request, settings, current.fingerprint);
@@ -153,7 +153,7 @@ async function preview(service, manager, job, command, settings) {
 }
 
 async function confirm(service, manager, job, command, settings) {
-  if (service.fbmOptions.environment === 'live') throw failure(409, 'live_activation_not_authorized');
+  if (!service.writesPermitted()) throw failure(409, 'live_activation_not_authorized');
   const found = await findSnapshot(service, manager, command.request.snapshot_id);
   const current = await review(service, manager, found.snapshot, settings);
   check(found, current.lines, command.request, settings, current.fingerprint);
