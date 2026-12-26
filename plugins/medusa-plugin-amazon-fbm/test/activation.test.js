@@ -380,3 +380,18 @@ test('offer projections follow the per-variant buffer override', async t => {
   const [offer] = (await h.ok('GET', '/products', '/products')).items;
   assert.deepEqual([offer.buffer_override, offer.effective_buffer, offer.buffer_version, offer.target_quantity], [4, 4, 2, 16]);
 });
+
+test('reconciliation waits a full interval since the last one even across a time-bucket boundary', async t => {
+  const h = await setup(t);
+  await h.ok('PATCH', '/settings', '/settings', { expected_version: 1, automation_enabled: true });
+  const { enqueueDue } = require('../src/settings');
+  const boundary = Math.ceil(Date.now() / 1800000) * 1800000;
+  const first = await enqueueDue(h.service, Date.now());
+  assert.ok(first.some(j => j.kind === 'reconciliation'));
+  while (await runOnce(h.service));
+  // One second past the next 30-minute bucket boundary, well under 30 minutes after the last one.
+  const crossing = Math.max(boundary + 1000, Date.now() + 1000);
+  if (crossing - Date.now() < 1800000) {
+    assert.deepEqual((await enqueueDue(h.service, crossing)).filter(j => j.kind === 'reconciliation'), []);
+  }
+});
