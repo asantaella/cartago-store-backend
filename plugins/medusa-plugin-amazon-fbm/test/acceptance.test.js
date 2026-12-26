@@ -571,3 +571,88 @@ test('row 8: delayed acceptance, timeouts, 429 and 500 are read back, retried wi
   assert.deepEqual(await issues(attempts.at(-1).id), ['amazon_unavailable']);
   assert.equal(await h.quantity(), 15);
 });
+
+// Regression rows from the independent phase 4 verification.
+test('preview refuses without a recent clean capture, so uncaptured orders are never debited unreviewed', async t => {
+  const h = await setup(t);
+  await h.order('A', 'UNSHIPPED', [['a', SKU, 2]]);
+  const queued = await h.ok('POST', '/activation/preview', '/activation/preview', { cutoff, marketplace_ids: ['market-1'] });
+  assert.equal((await h.runJob(queued.id)).status, 'failed');
+  assert.deepEqual((await h.job(queued.id)).issues.map(i => i.code), ['capture_required']);
+  assert.equal((await h.ok('GET', '/settings', '/settings')).mode, 'dry_run');
+  assert.equal(await h.stock(), 5);
+});
+test('an Amazon sale between capture and the first publication holds the increase', async t => {
+  const h = await setup(t);
+  await h.read('reconciliation');
+  const snap = await h.preview();
+  await h.order('A', 'UNSHIPPED', [['a', SKU, 2]]);
+  await h.remote(3); // Amazon already deducted the unpolled sale
+  const res = await h.confirm(snap);
+  assert.equal((await h.runJob(res.body.id)).status, 'completed');
+  await h.drain();
+  assert.equal(await h.quantity(), 3, 'raised Amazon over an unpolled sale');
+});
+
+test('retrying a failed stock job republishes failed variants', async t => {
+  const h = await setup(t);
+  await h.activate();
+  await h.control('scenario', { kind: 'server_error', method: 'PATCH', count: 100 });
+  await h.checkout(2);
+  let failed;
+  for (let i = 0; i < 12; i++) { const r = await h.run(); if (!r) break; if (r.status !== 'completed') failed = r; }
+  await h.control('scenario', { kind: null });
+  const retry = await h.ok('POST', `/jobs/${failed.id}/retry`, '/jobs/{id}/retry');
+  await h.runJob(retry.id); await h.drain();
+  assert.equal(await h.quantity(), 2);
+});
+
+test('a cancel after re-activation with a later cutoff still restores ledger stock', async t => {
+  const h = await setup(t);
+  await h.activate();
+  await h.order('A', 'PENDING', [['a', SKU, 2]]);
+  await h.read(); await h.drain();
+  assert.equal(await h.stock(), 3);
+  const s = await h.ok('GET', '/settings', '/settings');
+  await h.ok('PATCH', '/settings', '/settings', { expected_version: s.version, mode: 'dry_run' });
+  await h.read('reconciliation');
+  const q = await h.ok('POST', '/activation/preview', '/activation/preview', { cutoff: new Date().toISOString(), marketplace_ids: ['market-1'] });
+  await h.runJob(q.id);
+  const snap = (await h.job(q.id)).snapshot;
+  const res = await h.confirm(snap);
+  assert.equal((await h.runJob(res.body.id)).status, 'completed');
+  await h.drain();
+  await h.order('A', 'PENDING', [['a', SKU, 2]]);
+  await h.control('cancel', { order_id: 'A', confirmed: true });
+  assert.equal((await h.read()).status, 'completed'); await h.drain();
+  assert.equal(await h.stock(), 5);
+});
+
+test('an unresolved allocation conflict holds increases', async t => {
+  const h = await setup(t, { inventory: 10 });
+  await h.activate();
+  await h.order('A', 'UNSHIPPED', [['a', SKU, 3]]);
+  await h.read(); await h.drain();
+  await h.order('A', 'UNSHIPPED', [['a', SKU, 1]]); // quantity lowered, no confirmed cancel
+  assert.equal((await h.read()).status, 'partially_completed'); await h.drain();
+  await h.checkout(9); await h.drain();
+  assert.equal(await h.quantity(), 7, 'increase published despite unresolved allocation conflict');
+});
+
+test('a global buffer change is published', async t => {
+  const h = await setup(t);
+  await h.activate();
+  const s = await h.ok('GET', '/settings', '/settings');
+  await h.ok('PATCH', '/settings', '/settings', { expected_version: s.version, default_buffer: 4 });
+  await h.drain();
+  assert.equal(await h.quantity(), 1);
+});
+
+test('manage routes refuse read-only actors and live mode cannot be set', async t => {
+  const h = await setup(t);
+  for (const [m, p, b] of [['GET','/settings'],['PATCH','/settings',{expected_version:1,default_buffer:1}],['PATCH','/variants/v1/buffer',{buffer:1,expected_version:1}],
+    ['POST','/connection/check'],['POST','/activation/preview',{}],['POST','/activation/confirm',{}],['POST','/jobs/00000000-0000-0000-0000-000000000000/retry']]) {
+    assert.equal((await h.request(m, p, b, { actor: 'reader' })).status, 403, m + p);
+  }
+  assert.equal((await h.request('PATCH', '/settings', { expected_version: 1, mode: 'live' })).status, 400);
+});

@@ -14,10 +14,11 @@ async function applyIntake(service, manager, job, marketplace, input, summary, s
   const changed = new Set();
   const conflicts = new Map();
   for (const { order_id, line_id, order, line, variant_id, blocks } of input.orders ? summary?.intake || [] : []) {
-    if (!variant_id || blocks.length || line._missing || line.ordered_units === null || !transitions.includes(order.status) ||
-        order.purchased_at < service.fbmOptions.history_cutoff) continue;
-    // Orders already closed at the activation baseline never had, and never get, a stock effect.
-    if (['shipped', 'canceled'].includes(order.status) && Date.parse(order.purchased_at) < settings.activated_at.getTime()) {
+    if (!variant_id || blocks.length || line._missing || line.ordered_units === null || !transitions.includes(order.status)) continue;
+    // Before the cutoff, and closed at the activation baseline, only lines the
+    // ledger already holds keep following Amazon (a later cancel still releases).
+    const beforeCutoff = order.purchased_at < service.fbmOptions.history_cutoff;
+    if (beforeCutoff || (['shipped', 'canceled'].includes(order.status) && Date.parse(order.purchased_at) < settings.activated_at.getTime())) {
       const [known] = await manager.query(`SELECT 1 FROM amazon_fbm_ledger_line
         WHERE environment=$1 AND seller_id=$2 AND line_id=$3`, [...scope(service), line_id]);
       if (!known) continue;
@@ -43,6 +44,10 @@ async function applyIntake(service, manager, job, marketplace, input, summary, s
     await manager.query(`UPDATE amazon_fbm_projection SET data=jsonb_set(data,'{issues}',coalesce(data->'issues','[]'::jsonb)||$4::jsonb)
       WHERE environment=$1 AND seller_id=$2 AND kind='polls' AND identity=$3`, [...scope(service), marketplace, JSON.stringify(issues)]);
   }
+  // Increases held for this intake are retried now instead of at the next deferral tick.
+  const deferred = await manager.query(`SELECT variant_id FROM amazon_fbm_publication WHERE environment=$1 AND seller_id=$2
+    AND status='pending' AND last_issue->>'code'='increase_deferred'`, scope(service));
+  for (const row of deferred) changed.add(row.variant_id);
   if (changed.size) await service.queuePublication(manager, [...changed], 'intake');
   // Reconciliation also repairs publications missed by events.
   if (job.kind === 'reconciliation') {

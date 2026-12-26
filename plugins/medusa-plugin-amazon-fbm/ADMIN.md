@@ -27,14 +27,14 @@ List filters, limits, offsets and allowlisted sort values follow [`contract/open
 
 ## Settings
 
-One row per environment and seller is seeded from the plugin options on first use and is authoritative afterwards: changing the environment variables does not override it. Defaults: order polls every 300 s, reconciliation every 1800 s, automation off, warehouse `default`, mode `dry_run`. `PATCH` requires `expected_version` (409 when stale) and at least one other field. The enabled write mode is reported as `live` (the contract name, also in the `mock` environment) and cannot be set here. Setting `mode: "dry_run"` while active stops new writes and increments `activation_revision`; changing markets, warehouse or history cutoff while active does the same, because a new review is required.
+One row per environment and seller is seeded from the plugin options on first use and is authoritative afterwards: changing the environment variables does not override it. Defaults: order polls every 300 s, reconciliation every 1800 s, automation off, warehouse `default`, mode `dry_run`. `PATCH` requires `expected_version` (409 when stale) and at least one other field. The enabled write mode is reported as `live` (the contract name, also in the `mock` environment) and cannot be set here. Setting `mode: "dry_run"` while active stops new writes and increments `activation_revision`; changing markets, warehouse or history cutoff while active does the same, because a new review is required. A new `default_buffer` while active queues publication for every linked variant.
 
 ## Activation
 
-1. `POST /activation/preview` with `{"cutoff","marketplace_ids"}` and an `Idempotency-Key`. The markets must be exactly the enabled set (409 otherwise) and the cutoff not in the future. The job refreshes mapping from already captured orders (it reads nothing from Amazon, so run a reconciliation first) and `GET /jobs/{id}` returns `snapshot`: every open line since the cutoff with units not yet applied, valid for 30 minutes. `already_accounted_units` is prefilled from completed dry-run incident reviews. Lines needing review appear as `review_required`.
+1. `POST /activation/preview` with `{"cutoff","marketplace_ids"}` and an `Idempotency-Key`. The markets must be exactly the enabled set (409 otherwise) and the cutoff not in the future. The job refreshes mapping from already captured orders (it reads nothing from Amazon). Each market needs a clean capture from the last 30 minutes, otherwise the job fails with `capture_required`: run a reconciliation first and `GET /jobs/{id}` returns `snapshot`: every open line since the cutoff with units not yet applied, valid for 30 minutes. `already_accounted_units` is prefilled from completed dry-run incident reviews. Lines needing review appear as `review_required`.
 2. `POST /activation/confirm` with `{"snapshot_id","expected_version","line_decisions"}`: exactly one decision per snapshot line, `already_accounted_units` no greater than outstanding and 0 for `review_required` lines. 409 when incomplete, stale (order, line, variant, stock or settings changed, or expired) or in the `live` environment. The worker rechecks everything, including the requester's manage grant; a failed job carries `stale_review`, `invalid_line_decisions`, `forbidden` or the ledger conflict, and applies nothing.
 
-A successful confirmation records the accounted units, applies the remaining units to checkout stock, sets the history cutoff, switches to active mode, increments `activation_revision`, marks the used review decisions consumed and queues publication. Simulation records are never executed. `review_required` lines are not applied; resolve their incidents and the next order intake picks them up.
+A successful confirmation records the accounted units, applies the remaining units to checkout stock, sets the history cutoff, switches to active mode, increments `activation_revision`, marks the used review decisions consumed and queues publication. Simulation records are never executed. `review_required` lines are not applied; resolve their incidents and the next order intake picks them up. Lines already in the ledger keep following Amazon after a later re-activation cutoff, so a cancel still releases stock.
 
 ## Intake, scheduling and retry
 
@@ -44,7 +44,7 @@ While active, the read worker applies captured lines to the [ledger](LEDGER.md) 
 
 `POST /connection/check` calls the order and offer read methods for the first enabled market and returns `connected`, `degraded` or `unavailable`. Personal detail and shared marketplace stock are not probed and are reported false.
 
-`POST /jobs/{id}/retry` (with `Idempotency-Key`, no body) creates a new job with the same kind and marketplace for a `failed` or `partially_completed` read or stock job. Reviewed commands (incident review, activation) return 409; submit a new review.
+`POST /jobs/{id}/retry` (with `Idempotency-Key`, no body) creates a new job with the same kind and marketplace for a `failed` or `partially_completed` read or stock job. Retrying a stock job also requeues every variant whose publication is `failed`, with a fresh attempt budget. Reviewed commands (incident review, activation) return 409; submit a new review.
 
 ## Run and recover work
 

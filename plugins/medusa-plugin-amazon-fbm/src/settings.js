@@ -59,6 +59,12 @@ async function updateSettings(service, body) {
       history_cutoff=$11 WHERE environment=$1 AND seller_id=$2`,
     [...scope(service), next.mode, next.activation_revision, next.warehouse_id, next.order_poll_seconds, next.reconciliation_seconds,
       next.automation_enabled, next.default_buffer, JSON.stringify(next.marketplace_ids), next.history_cutoff]);
+    // A new global buffer changes the target of every variant without an override.
+    if (next.mode === 'active' && next.default_buffer !== row.default_buffer) {
+      const offers = await manager.query(`SELECT DISTINCT data->>'variant_id' AS id FROM amazon_fbm_projection
+        WHERE environment=$1 AND seller_id=$2 AND kind='offers' AND data->>'variant_id' IS NOT NULL`, scope(service));
+      if (offers.length) await service.queuePublication(manager, offers.map(offer => offer.id), 'buffer');
+    }
     return readSettings(service, manager);
   });
   service.applySettings(updated);

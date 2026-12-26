@@ -105,7 +105,7 @@ async function compute(service, manager, variantId) {
   [...scope(service), service.fbmOptions.marketplace_ids, variantId]);
   const available = variant && !variant.deleted_at ? Math.max(0, variant.inventory_quantity - effective_buffer) : 0;
   return { revision: row?.revision, offers: rows.map(({ marketplace_id, data }) => ({
-    market: marketplace_id, sku: data.seller_sku,
+    market: marketplace_id, sku: data.seller_sku, captured: data.observed_quantity ?? null,
     target: oversold || data.match_status !== 'matched' || data.seller_sku !== variant?.sku ? 0 : available,
   })) };
 }
@@ -191,7 +191,8 @@ async function publishOffer(service, context, item, phase) {
   // explain it, is an unpolled Amazon sale: remember when it was first seen.
   row.observations = row.observations || {};
   const seen = row.observations[key];
-  const expected = sent ? sent.quantity : seen?.quantity;
+  // Before any own write the baseline is the quantity captured with the last offer read.
+  const expected = sent ? sent.quantity : seen ? seen.quantity : offer.captured;
   let dropAt = seen?.drop_at || null;
   if (expected !== undefined && expected !== null && live.quantity < expected && !dropAt) {
     dropAt = (await service.activeManager_.query('SELECT clock_timestamp() AS now'))[0].now.toISOString();
