@@ -685,3 +685,20 @@ test('re-activation holds the increase over an unpolled sale despite observation
   await h.drain();
   assert.equal(await h.quantity(), 3);
 });
+
+test('re-activation still overrides a write in flight from the earlier active period', async t => {
+  const h = await setup(t, { inventory: 2 });
+  await h.activate();
+  await h.control('publication', { delay_ms: 5000 });
+  await h.checkout(5); await h.run();
+  const s = await h.ok('GET', '/settings', '/settings');
+  await h.ok('PATCH', '/settings', '/settings', { expected_version: s.version, mode: 'dry_run' });
+  await h.checkout(2);
+  await h.read('reconciliation');
+  const response = await h.confirm(await h.preview());
+  assert.equal((await h.runJob(response.body.id)).status, 'completed');
+  await h.drain(4);
+  // Both delayed writes land in order: the stale 5, then the overriding 2.
+  await sleep(9000);
+  assert.equal(await h.quantity(), 2);
+});

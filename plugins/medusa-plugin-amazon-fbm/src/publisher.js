@@ -200,7 +200,7 @@ async function publishOffer(service, context, item, phase) {
   row.observations = row.observations || {};
   const seen = row.observations[key];
   // Before any own write the baseline is the quantity captured with the last offer read.
-  const expected = sent ? sent.quantity : seen ? seen.quantity : offer.captured;
+  const expected = seen ? (sent ? sent.quantity : seen.quantity) : offer.captured;
   let dropAt = seen?.drop_at || null;
   let intakeId = seen?.intake_id || null;
   if (expected !== undefined && expected !== null && live.quantity < expected && !dropAt) {

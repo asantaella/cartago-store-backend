@@ -161,7 +161,8 @@ async function confirm(service, manager, job, command, settings) {
     activated_at=clock_timestamp(),history_cutoff=$3 WHERE environment=$1 AND seller_id=$2`, [...scope(service), found.snapshot.cutoff]);
   await service.loadSettings(manager);
   // Remote observations from an earlier active period are not a baseline for this one.
-  await manager.query(`UPDATE amazon_fbm_publication SET observations='{}'::jsonb,submissions='{}'::jsonb
+  // Submissions stay: a write still in flight must be read back and overridden.
+  await manager.query(`UPDATE amazon_fbm_publication SET observations='{}'::jsonb
     WHERE environment=$1 AND seller_id=$2`, scope(service));
   const decisions = new Map(command.request.line_decisions.map(d => [d.line_id, d.already_accounted_units]));
   const changed = new Set();
