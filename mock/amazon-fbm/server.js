@@ -43,6 +43,7 @@ function createServer({ dataDir = process.env.DATA_DIR || path.join(__dirname, "
     }
     return raw
   }
+  const findItem = (sku, market) => state.items.find(i => i.sku === sku && i.summaries.some(s => s.marketplaceId === market))
   const clone = value => JSON.parse(JSON.stringify(value))
   function select(order, included) {
     const result = clone(order)
@@ -93,7 +94,21 @@ function createServer({ dataDir = process.env.DATA_DIR || path.join(__dirname, "
         else if (action === "scenario") {
           if (input.kind !== null && !["throttle", "server_error", "timeout", "missing_fields", "stale_reads", "duplicate_pages", "pii_denied", "pii_ineligible", "timeout_after_acceptance"].includes(input.kind)) return error(res, 400, "InvalidScenario")
           if ((input.count != null && (!Number.isInteger(input.count) || input.count < 0 || input.count > 100)) || (input.delay_ms != null && (!Number.isInteger(input.delay_ms) || input.delay_ms < 0 || input.delay_ms > 30000))) return error(res, 400, "InvalidScenario")
+          if (input.method != null && !["GET", "PATCH"].includes(input.method)) return error(res, 400, "InvalidScenario")
           state.scenario = input.kind ? { ...input, remaining: input.count ?? 1, snapshot: input.kind === "stale_reads" ? clone(state.orders) : null } : null
+        } else if (action === "publication") {
+          if (!Number.isInteger(input.delay_ms) || input.delay_ms < 0 || input.delay_ms > 600000) return error(res, 400, "InvalidPublication")
+          state.publication_delay_ms = input.delay_ms
+        } else if (action === "listing") {
+          // Adds or replaces one synthetic listing in one marketplace.
+          const market = input.marketplace_id || "market-1"
+          if (typeof input.seller_sku !== "string" || !input.seller_sku || (input.quantity !== null && (!Number.isSafeInteger(input.quantity) || input.quantity < 0))) return error(res, 400, "InvalidListing")
+          const template = seed().items[0]
+          const others = state.items.flatMap(i => i.sku !== input.seller_sku ? [i] : i.summaries.some(s => s.marketplaceId !== market) ? [{ ...i, summaries: i.summaries.filter(s => s.marketplaceId !== market) }] : [])
+          state.items = others.concat({ ...template, sku: input.seller_sku,
+            summaries: [{ ...template.summaries[0], marketplaceId: market }], offers: [{ ...template.offers[0], marketplaceId: market }],
+            fulfillmentAvailability: [...(input.other_channels || []), ...(input.quantity === null ? [] : [{ fulfillmentChannelCode: "DEFAULT", quantity: input.quantity }])] })
+          state.pending = state.pending.filter(p => p.sku !== input.seller_sku || p.market !== market)
         } else if (action === "expire-tokens") tokens.clear()
         else if (action === "order") {
           const order = input.order
@@ -106,8 +121,8 @@ function createServer({ dataDir = process.env.DATA_DIR || path.join(__dirname, "
           template.salesChannel.marketplaceId = input.marketplace_id || "market-1"
           template.orderItems[0] = { orderItemId: `item-${randomUUID()}`, quantityOrdered: input.units, product: { sellerSku: input.seller_sku }, fulfillment: { quantityFulfilled: 0, quantityUnfulfilled: input.units } }
           state.orders.push(template)
-          const item = state.items.find(i => i.sku === input.seller_sku && i.summaries.some(s => s.marketplaceId === template.salesChannel.marketplaceId))
-          if (item) item.fulfillmentAvailability[0].quantity = Math.max(0, item.fulfillmentAvailability[0].quantity - input.units)
+          const offer = findItem(input.seller_sku, template.salesChannel.marketplaceId)?.fulfillmentAvailability.find(a => a.fulfillmentChannelCode === "DEFAULT")
+          if (offer) offer.quantity = Math.max(0, offer.quantity - input.units)
         } else if (action === "cancel") {
           const order = state.orders.find(o => o.orderId === input.order_id)
           if (!order) return error(res, 404, "NotFound")
@@ -130,7 +145,7 @@ function createServer({ dataDir = process.env.DATA_DIR || path.join(__dirname, "
       if ((tokens.get(req.headers["x-amz-access-token"]) || 0) < Date.now()) return error(res, 401, "Unauthorized")
       const scenario = state.scenario
       if (scenario?.kind === "pii_denied" && /BUYER|RECIPIENT/.test(url.searchParams.get("includedData") || "")) return error(res, 403, "Forbidden")
-      if (scenario?.remaining > 0 && ["throttle", "server_error", "timeout"].includes(scenario.kind)) {
+      if (scenario?.remaining > 0 && (!scenario.method || scenario.method === req.method) && ["throttle", "server_error", "timeout"].includes(scenario.kind)) {
         scenario.remaining--; save()
         if (scenario.kind === "timeout") { await new Promise(resolve => setTimeout(resolve, scenario.delay_ms ?? 1000)); if (res.destroyed) return }
         else return respond(res, scenario.kind === "throttle" ? 429 : 500, { errors: [{ code: "SyntheticFailure", message: "DO_NOT_LEAK synthetic@example.invalid mock-secret" }] }, { "retry-after": String(scenario.retry_after ?? 0) })
@@ -138,7 +153,12 @@ function createServer({ dataDir = process.env.DATA_DIR || path.join(__dirname, "
       // Apply delayed synthetic publication on the next read, including after process restart.
       const due = state.pending.filter(p => p.due <= Date.now())
       if (due.length) {
-        for (const p of due) { const item = state.items.find(i => i.sku === p.sku); if (item) item.fulfillmentAvailability = p.availability }
+        // Only the patched channels change; others are preserved.
+        for (const p of due) {
+          const item = findItem(p.sku, p.market)
+          if (item) item.fulfillmentAvailability = item.fulfillmentAvailability
+            .filter(a => !p.availability.some(n => n.fulfillmentChannelCode === a.fulfillmentChannelCode)).concat(p.availability)
+        }
         state.pending = state.pending.filter(p => p.due > Date.now()); save()
       }
       if (req.method === "GET" && url.pathname === "/orders/2026-01-01/orders") {
@@ -153,6 +173,10 @@ function createServer({ dataDir = process.env.DATA_DIR || path.join(__dirname, "
         return order ? respond(res, 200, { order: select(order, url.searchParams.get("includedData") || "") }) : error(res, 404, "NotFound")
       }
       const listings = "/listings/2021-08-01/items/seller-test"
+      if (req.method === "GET" && url.pathname.startsWith(`${listings}/`)) {
+        const item = findItem(decodeURIComponent(url.pathname.slice(listings.length + 1)), url.searchParams.get("marketplaceIds"))
+        return item ? respond(res, 200, { sku: item.sku, summaries: item.summaries, fulfillmentAvailability: item.fulfillmentAvailability, issues: item.issues || [] }) : error(res, 404, "NotFound")
+      }
       if (req.method === "GET" && url.pathname === listings) {
         const result = page(url, state.items.filter(i => i.summaries.some(s => s.marketplaceId === url.searchParams.get("marketplaceIds"))), "pageToken")
         return respond(res, 200, { numberOfResults: state.items.length, items: result.rows, ...(result.pagination ? { pagination: result.pagination } : {}) })
@@ -160,10 +184,11 @@ function createServer({ dataDir = process.env.DATA_DIR || path.join(__dirname, "
       if (req.method === "PATCH" && url.pathname.startsWith(`${listings}/`)) {
         const sku = decodeURIComponent(url.pathname.slice(listings.length + 1))
         const input = JSON.parse(await body(req))
-        if (!state.items.some(i => i.sku === sku && i.summaries.some(s => s.marketplaceId === url.searchParams.get("marketplaceIds")))) return error(res, 404, "NotFound")
+        const market = url.searchParams.get("marketplaceIds")
+        if (!findItem(sku, market)) return error(res, 404, "NotFound")
         const patch = input.patches?.[0]
         if (!Array.isArray(input.patches) || input.patches.length !== 1 || patch.op !== "replace" || patch.path !== "/attributes/fulfillment_availability" || !Array.isArray(patch.value) || !patch.value.every(v => v.fulfillment_channel_code === "DEFAULT" && Number.isSafeInteger(v.quantity) && v.quantity >= 0)) return error(res, 400, "InvalidPatch")
-        state.pending.push({ sku, availability: patch.value.map(v => ({ fulfillmentChannelCode: v.fulfillment_channel_code, quantity: v.quantity })), due: Date.now() + 100 })
+        state.pending.push({ sku, market, availability: patch.value.map(v => ({ fulfillmentChannelCode: v.fulfillment_channel_code, quantity: v.quantity })), due: Date.now() + (state.publication_delay_ms ?? 100) })
         if (scenario?.kind === "timeout_after_acceptance" && scenario.remaining > 0) {
           scenario.remaining--; save()
           await new Promise(resolve => setTimeout(resolve, scenario.delay_ms ?? 1000))
