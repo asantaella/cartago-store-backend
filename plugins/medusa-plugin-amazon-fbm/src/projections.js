@@ -76,7 +76,8 @@ class Projections {
     const existing = (await this.rows("incidents")).find((r) => r.data.seller_sku === sku && r.data.status !== "resolved" &&
       (!affected || r.data.type !== "allocation" || r.data.affected_lines.some((l) => l.line_id === affected.line_id)));
     return { variant, status, bound: bound || variant?.id || null, blocks: existing || status !== "matched" ?
-      [issue(status === "matched" ? existing?.data.type === "allocation" ? "allocation_review_required" : "mapping_review_required" : `sku_${status}`, "Exact SKU mapping requires explicit manual review.")] : [] };
+      [status === "matched" && existing?.data.type === "oversale" ? issue("oversale_review_required", "An oversale incident blocks publication until manually resolved.") :
+      issue(status === "matched" ? existing?.data.type === "allocation" ? "allocation_review_required" : "mapping_review_required" : `sku_${status}`, "Exact SKU mapping requires explicit manual review.")] : [] };
   }
   async putOrder(raw, marketplace_id) {
     const source = sourceOrder(raw);

@@ -243,3 +243,20 @@ test("migration down removes only the ledger tables", async (t) => {
   assert.equal(names.includes("amazon_fbm_ledger_line") || names.includes("amazon_fbm_movement"), false);
   assert.equal(names.includes("amazon_fbm_projection"), true);
 });
+
+test("manually accounted units are recorded once without stock change; later transitions apply only the outstanding units", async (t) => {
+  const h = await setup(t);
+  const account = (input) => h.db.transaction((manager) => h.ledger.account(manager, input));
+  const decision = { order_id: "order-1", line_id: "line-1", variant_id: "variant-1", units: 1, job_id: "job-r" };
+  await account(decision);
+  assert.equal(await h.stock(), 5);
+  assert.deepEqual(await h.line(), { held_units: 0, debited_units: 1, shortage_units: 0 });
+  await assert.rejects(account(decision), { status: 409, code: "line_already_applied" });
+  await h.apply(line("unshipped", 1));
+  assert.equal(await h.stock(), 4);
+  assert.deepEqual((await h.moves()).map(units), [[1, 0, 1, 0, "already_accounted"], [2, 0, 1, 0, "debit"]]);
+  await assert.rejects(account({ ...decision, line_id: "line-2", variant_id: "missing" }), { status: 409, code: "variant_not_found" });
+  await assert.rejects(account({ ...decision, units: -1 }), { status: 400 });
+  await assert.rejects(h.db.transaction((manager) => new (require("../src/ledger").Ledger)(h.db.manager, { ...options, mode: "dry-run" })
+    .account(manager, { ...decision, line_id: "line-3" })), { status: 409, code: "dry_run" });
+});

@@ -1,8 +1,11 @@
-# Amazon FBM: read-only integration
+# Amazon FBM: read-only integration with a local stock ledger
 
 Node 22, Medusa 1.20.11, TypeORM 0.3.20 and PostgreSQL. Local package, no build.
-Only plugin projections, simulations, jobs, incidents and access audits are written.
-No native orders, stock adjustments, publication, activation or dashboard UI.
+At runtime only plugin projections, simulations, jobs, incidents, incident
+reviews and access audits are written. The [stock ledger](LEDGER.md) exists and
+is tested against isolated databases, but the runtime never constructs it in
+`active` mode: no native orders, stock adjustments, publication, activation or
+dashboard UI until phase 4.
 
 ## Local quick start
 
@@ -10,7 +13,7 @@ No native orders, stock adjustments, publication, activation or dashboard UI.
 2. In an isolated host, set `AMAZON_FBM_ENABLED=true`, `AMAZON_FBM_ENVIRONMENT=mock`,
    `AMAZON_FBM_SELLER_ID=seller-test`, `AMAZON_FBM_MARKETPLACE_IDS=market-1`.
    Default endpoint: `http://127.0.0.1:4010`. Use a separate database for development.
-3. Apply the three plugin migrations via the host migration process. Provision only
+3. Apply the five plugin migrations via the host migration process. Provision only
    the required scoped Admin grants. To exercise matching, use an existing test variant
    with SKU `SKU-EXACT-1`. The plugin does not create missing products.
 4. With Redis scheduling available, start Medusa and enqueue a reconciliation via
@@ -93,7 +96,8 @@ remote writes need their own serialization and reconciliation. Read jobs checkpo
 worker claims a 300-second lease and renews it before each remote fetch and
 before capture; if renewal fails it stops with `lease_lost` without capturing.
 It does not renew during a fetch, so a single fetch longer than the lease is
-still lost. There is no stock worker.
+still lost. There is no stock worker; `incident_review` jobs share the queue
+and are dispatched to the resolution worker (see [Admin](ADMIN.md)).
 
 ## Verification
 
@@ -140,6 +144,7 @@ inventory module, cart module and staged event module, not stock mocks:
 These are in-process host checks, not a running storefront/payment checkout,
 full application startup, real warehouse validation, native inventory-module
 coverage, delivery of staged events, stock-concurrency proof, or end-to-end
-Amazon acceptance. Therefore stock writes remain closed. Phase 3 must supply
-atomic guarded stock effects and idempotent release/conversion before any
-activation decision. A hold-to-debit conversion is not implemented here.
+Amazon acceptance. Phase 3 therefore adds plugin-guarded atomic stock effects
+with idempotent hold, conversion and release in the [ledger](LEDGER.md),
+bypassing the unsafe host primitives. Runtime stock writes stay closed until
+the phase 4 activation decision.

@@ -4,6 +4,7 @@ const cors = require('cors');
 const { parseCorsOrigins } = require('medusa-core-utils');
 const { randomUUID, createHash } = require('node:crypto');
 const contract = require('../contract/openapi.json');
+const { enqueueResolution } = require('./resolution');
 
 const failure = (status, code) => Object.assign(new Error(code), { status, code });
 const scope = service => [service.fbmOptions.environment, service.fbmOptions.seller_id];
@@ -167,6 +168,12 @@ function createRouter({ adminCors } = {}) {
     const scopedKey = createHash('sha256').update(JSON.stringify([req.fbmActor.id, 'create_job', key])).digest('hex');
     const job = await req.fbmService.enqueueJob(req.fbmActor, command, scopedKey);
     return { id: job.id, status: job.status };
+  });
+  route('post', '/incidents/:id/resolve', '/incidents/{id}/resolve', async req => {
+    const key = req.get('Idempotency-Key');
+    if (typeof key !== 'string' || !/^[A-Za-z0-9._:-]{1,255}$/.test(key)) throw failure(400, 'invalid_input');
+    const scopedKey = createHash('sha256').update(JSON.stringify([req.fbmActor.id, 'resolve_incident', req.params.id, key])).digest('hex');
+    return enqueueResolution(req.fbmService, req.fbmActor, req.params.id, req.body, scopedKey);
   });
   router.use((_req, _res, next) => next(failure(404, 'not_found')));
   router.use((error, req, res, _next) => {

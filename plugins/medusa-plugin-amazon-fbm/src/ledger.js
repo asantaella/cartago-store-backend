@@ -110,6 +110,31 @@ class Ledger {
     return result("applied", consumed || released || shortageDelta, shortage);
   }
 
+  // Records units an operator confirmed were already deducted outside the plugin
+  // (SKU recovery review). No stock change; later transitions apply only the rest.
+  async account(manager, input) {
+    if (this.mode !== "active") throw failure(409, "dry_run");
+    if (!manager?.queryRunner?.isTransactionActive) throw failure(500, "transaction_required");
+    if (!input || !["order_id", "line_id", "variant_id", "job_id"].every((k) => identifier(input[k])) ||
+        !units(input.units) || input.units === 0) throw failure(400, "invalid_decision");
+    const key = [...this.scope, input.line_id];
+    const [variant] = await manager.query("SELECT id FROM product_variant WHERE id=$1 AND deleted_at IS NULL", [input.variant_id]);
+    if (!variant) throw failure(409, "variant_not_found");
+    await manager.query(`INSERT INTO amazon_fbm_ledger_line(environment,seller_id,line_id,variant_id)
+      VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`, [...key, input.variant_id]);
+    const [state] = await manager.query(`SELECT * FROM amazon_fbm_ledger_line
+      WHERE environment=$1 AND seller_id=$2 AND line_id=$3 FOR UPDATE`, key);
+    if (state.variant_id !== input.variant_id) throw failure(409, "variant_conflict");
+    if (state.held_units || state.debited_units || state.shortage_units || state.source_revision) throw failure(409, "line_already_applied");
+    await manager.query(`UPDATE amazon_fbm_ledger_line SET debited_units=$4,version=version+1
+      WHERE environment=$1 AND seller_id=$2 AND line_id=$3`, [...key, input.units]);
+    await manager.query(`INSERT INTO amazon_fbm_movement(id,environment,seller_id,transition_key,line_id,variant_id,
+        warehouse_id,sequence,held_units,debited_units,released_units,reason,source_revision,job_id)
+      VALUES($1,$2,$3,$4,$5,$6,$7,1,0,$8,0,'already_accounted',clock_timestamp(),$9)`,
+    [randomUUID(), ...this.scope, JSON.stringify([input.line_id, "already_accounted"]), input.line_id,
+      input.variant_id, this.warehouse, input.units, input.job_id]);
+  }
+
   // Every shortage change happens after the variant row lock, which serializes this incident.
   async recordShortage(manager, input, delta, outstanding) {
     const identity = JSON.stringify(["oversale", input.variant_id]);
