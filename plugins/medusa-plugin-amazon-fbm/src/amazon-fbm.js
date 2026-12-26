@@ -36,7 +36,7 @@ class AmazonFbmService extends TransactionBaseService {
     // Decided once: later changes to the options object grant nothing.
     const permitted = options.environment === "mock" ||
       (options.environment === "live" && options.live_writes_authorized_for === options.seller_id);
-    this.writesPermitted_ = () => permitted;
+    this.authorizedAtConstruction_ = () => permitted;
     this.fbmOptions = {
       environment: options.environment,
       seller_id: options.seller_id,
@@ -90,8 +90,9 @@ class AmazonFbmService extends TransactionBaseService {
   }
 
   writesPermitted() {
-    // The authorization covers only the scope it was constructed for.
-    return this.writesPermitted_() && this.fbmOptions.environment === this.scope_[0] && this.fbmOptions.seller_id === this.scope_[1];
+    // The construction-time decision applies only to the scope it was made for: fbmOptions is
+    // mutable (tests and loaders replace it), so a relabeled environment or seller grants nothing.
+    return this.authorizedAtConstruction_() && this.fbmOptions.environment === this.scope_[0] && this.fbmOptions.seller_id === this.scope_[1];
   }
 
   async queuePublication(manager, variantIds, reason) {
