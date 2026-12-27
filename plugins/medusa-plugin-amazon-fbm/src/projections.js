@@ -78,32 +78,47 @@ class Projections {
     return { variant, status, bound: bound || variant?.id || null, blocks: existing || status !== "matched" ?
       [issue(status === "matched" ? existing?.data.type === "allocation" ? "allocation_review_required" : "mapping_review_required" : `sku_${status}`, "Exact SKU mapping requires explicit manual review.")] : [] };
   }
-  async refresh({ orders, offers, marketplace_id }) {
+  async putOrder(raw, marketplace_id) {
+    const source = sourceOrder(raw);
+    if (source.marketplace_id !== marketplace_id) throw failure(400, "invalid_marketplace");
+    const [old] = await this.manager.query(`SELECT * FROM amazon_fbm_projection
+      WHERE environment=$1 AND seller_id=$2 AND kind='orders' AND identity=$3`, [...this.scope, source.amazon_order_id]);
+    if (old && old.marketplace_id !== marketplace_id) throw failure(409, "order_marketplace_conflict");
+    if (old && source.updated_at < old.state.input.updated_at) return;
+    if (old && source.updated_at === old.state.input.updated_at && !isDeepStrictEqual(source, old.state.input)) {
+      throw failure(409, "source_revision_conflict");
+    }
+    const input = JSON.parse(JSON.stringify(source));
+    for (const previous of old?.state.source.lines || []) {
+      if (!source.lines.some((l) => l.amazon_order_item_id === previous.amazon_order_item_id)) source.lines.push({ ...previous, _missing: true });
+    }
+    const id = old?.id || randomUUID();
+    await this.put("orders", source.amazon_order_id, marketplace_id, old?.data || {},
+      { ...old?.state, source, input }, id);
+  }
+  async refresh({ orders, offers, marketplace_id, observed_at }) {
     if (!this.manager.queryRunner?.isTransactionActive) throw failure(500, "transaction_required");
     if (!this.markets.includes(marketplace_id) || (orders !== undefined && !Array.isArray(orders)) ||
         (offers !== undefined && !Array.isArray(offers))) throw failure(400, "invalid_refresh");
     await this.manager.query("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))", this.scope);
+    let rejected = 0;
     for (const raw of orders || []) {
-      const source = sourceOrder(raw);
-      if (source.marketplace_id !== marketplace_id) throw failure(400, "invalid_marketplace");
-      const [old] = await this.manager.query(`SELECT * FROM amazon_fbm_projection
-        WHERE environment=$1 AND seller_id=$2 AND kind='orders' AND identity=$3`, [...this.scope, source.amazon_order_id]);
-      if (old && old.marketplace_id !== marketplace_id) throw failure(409, "order_marketplace_conflict");
-      if (old && source.updated_at < old.state.input.updated_at) continue;
-      if (old && source.updated_at === old.state.input.updated_at && !isDeepStrictEqual(source, old.state.input)) {
-        throw failure(409, "source_revision_conflict");
+      // Controlled rejections happen before the order's only write, so skipping
+      // one leaves the batch transaction intact; storage errors still propagate.
+      try { await this.putOrder(raw, marketplace_id); }
+      catch (error) {
+        if (!error.status) throw error;
+        rejected++;
       }
-      const input = JSON.parse(JSON.stringify(source));
-      for (const previous of old?.state.source.lines || []) {
-        if (!source.lines.some((l) => l.amazon_order_item_id === previous.amazon_order_item_id)) source.lines.push({ ...previous, _missing: true });
-      }
-      const id = old?.id || randomUUID();
-      await this.put("orders", source.amazon_order_id, marketplace_id, old?.data || {},
-        { ...old?.state, source, input }, id);
     }
+    // When the offer read began. A read older than the last one applied to an
+    // offer is discarded for it, whichever commits last.
+    const observedAt = observed_at === undefined ? new Date().toISOString() : timestamp(observed_at);
+    const outdated = (row) => (row?.state.observed_at || row?.data.observed_at) > observedAt;
     if (offers !== undefined) for (const row of await this.rows("offers")) {
-      if (row.marketplace_id === marketplace_id && !offers.some((o) => o?.seller_sku === row.data.seller_sku)) {
-        await this.put("offers", row.identity, row.marketplace_id, row.data, { ...row.state, observation_missing: true }, row.id);
+      if (row.marketplace_id === marketplace_id && !outdated(row) && !offers.some((o) => o?.seller_sku === row.data.seller_sku)) {
+        await this.put("offers", row.identity, row.marketplace_id, row.data,
+          { ...row.state, observation_missing: true, observed_at: observedAt }, row.id);
       }
     }
     for (const raw of offers || []) {
@@ -111,12 +126,13 @@ class Projections {
           (raw.observed_quantity != null && !units(raw.observed_quantity)) || (raw.asin != null && !identifier(raw.asin))) throw failure(400, "invalid_offer");
       const identity = JSON.stringify([marketplace_id, raw.seller_sku]);
       const old = (await this.rows("offers")).find((r) => r.identity === identity);
+      if (outdated(old)) continue;
       const id = old?.id || randomUUID();
       await this.put("offers", identity, marketplace_id, { id, marketplace_id, seller_sku: raw.seller_sku,
         variant_id: null, asin: raw.asin ?? null, price: money(raw.price), match_status: "missing",
         sync_status: "never_synced", observed_quantity: raw.observed_quantity ?? null, target_quantity: null,
-        observed_at: new Date().toISOString(), buffer_version: null, buffer_override: null, effective_buffer: this.buffer, blocks: [],
-      }, { ...old?.state, observation_missing: false }, id);
+        observed_at: observedAt, buffer_version: null, buffer_override: null, effective_buffer: this.buffer, blocks: [],
+      }, { ...old?.state, observation_missing: false, observed_at: observedAt }, id);
     }
     const demand = new Map();
     for (const row of await this.rows("orders")) {
@@ -167,8 +183,9 @@ class Projections {
     const requested = (await this.rows("orders")).filter((r) => r.marketplace_id === marketplace_id);
     const quarantined = requested.flatMap((r) => r.data.lines).filter((l) => ["quarantined", "review_required"].includes(l.status));
     const blockedOffers = (await this.rows("offers")).filter((r) => r.marketplace_id === marketplace_id && r.data.sync_status === "blocked");
-    const issues = [...new Map([...quarantined.flatMap((l) => l.issues), ...blockedOffers.flatMap((r) => r.data.blocks)].map((i) => [i.code, i])).values()];
-    return { orders: orders?.length || 0, offers: offers?.length || 0, quarantined: quarantined.length, blocked_offers: blockedOffers.length, issues };
+    const issues = [...new Map([...quarantined.flatMap((l) => l.issues), ...blockedOffers.flatMap((r) => r.data.blocks),
+      ...(rejected ? [issue("order_rejected", "Some orders were rejected and not captured.")] : [])].map((i) => [i.code, i])).values()];
+    return { orders: orders?.length || 0, offers: offers?.length || 0, rejected_orders: rejected, quarantined: quarantined.length, blocked_offers: blockedOffers.length, issues };
   }
   async page(kind, query, sorts, enums = {}, dates = false) {
     if (!query || typeof query !== "object" || Array.isArray(query)) throw failure(400, "invalid_query");

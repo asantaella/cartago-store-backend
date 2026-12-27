@@ -92,7 +92,7 @@ test("shared dry-run demand is counted once across markets and stale or missing 
   const id = (await p.orders({})).items.find((x) => x.amazon_order_id === "amazon-1").id;
   assert.equal((await p.order(id)).lines[0].ordered_units, 2);
   const conflict = order(); conflict.lines[0].ordered_units = 4;
-  await assert.rejects(() => refresh(db, { orders: [conflict], marketplace_id: "market-1" }), { status: 409, code: "source_revision_conflict" });
+  assert.equal((await refresh(db, { orders: [conflict], marketplace_id: "market-1" })).rejected_orders, 1);
   await refresh(db, { orders: [{ ...order(), updated_at: "2026-12-03T00:00:00Z", lines: [] }], marketplace_id: "market-1" });
   const detail = await p.order(id);
   assert.equal(detail.lines.length, 1);
@@ -202,4 +202,52 @@ test("debit and shortage reports remain proposals, not applied effects or live o
   assert.equal(line.debited_units, 0);
   assert.deepEqual(await db.query("SELECT proposed_effect,units FROM amazon_fbm_simulation"), [{ proposed_effect: "debit", units: 7 }]);
   assert.equal((await db.query("SELECT inventory_quantity FROM product_variant"))[0].inventory_quantity, 5);
+});
+
+test("a rejected order is skipped with a fixed issue while the rest of the batch is stored", async (t) => {
+  const db = await database(t);
+  await refresh(db, { orders: [order("changed")], marketplace_id: "market-1" });
+  const malformed = order("malformed");
+  malformed.lines[0].seller_sku = "";
+  const changed = order("changed");
+  changed.lines[0].ordered_units = 4;
+  const result = await refresh(db, { orders: [malformed, changed, order("valid")], marketplace_id: "market-1" });
+  assert.equal(result.rejected_orders, 2);
+  assert.deepEqual(result.issues.filter((i) => i.code === "order_rejected"),
+    [{ code: "order_rejected", message: "Some orders were rejected and not captured." }]);
+  const p = new Projections(db.manager, options);
+  const stored = (await p.orders({})).items;
+  assert.deepEqual(stored.map((x) => x.amazon_order_id).sort(), ["changed", "valid"]);
+  const kept = await p.order(stored.find((x) => x.amazon_order_id === "changed").id);
+  assert.equal(kept.lines[0].ordered_units, 2);
+});
+
+test("an older offer observation committed later cannot overwrite a newer one", async (t) => {
+  const db = await database(t);
+  const observe = (observed_at, offers) => refresh(db, { offers, observed_at, marketplace_id: "market-1" });
+  const stored = async () => (await new Projections(db.manager, options).products({})).items[0];
+  const quantity = (observed_quantity) => [{ ...offer(), observed_quantity }];
+  await observe("2026-12-03T00:00:00Z", quantity(9));
+  await observe("2026-12-02T00:00:00Z", quantity(3));
+  assert.equal((await stored()).observed_quantity, 9);
+  assert.equal((await stored()).observed_at, "2026-12-03T00:00:00.000Z");
+  await observe("2026-12-02T00:00:00Z", []);
+  assert.equal((await stored()).blocks.some((x) => x.code === "offer_not_observed"), false);
+  await observe("2026-12-03T00:00:00Z", quantity(8));
+  assert.equal((await stored()).observed_quantity, 8);
+  // A newer absence also outranks an older presence.
+  await observe("2026-12-05T00:00:00Z", []);
+  await observe("2026-12-04T00:00:00Z", quantity(1));
+  assert.equal((await stored()).observed_quantity, 8);
+  assert.ok((await stored()).blocks.some((x) => x.code === "offer_not_observed"));
+});
+
+test("the service rejects a default buffer that is not a nonnegative safe integer", () => {
+  const AmazonFbm = require("..");
+  const build = (default_buffer) => new AmazonFbm({ manager: {} }, { environment: "mock", seller_id: "seller-test", default_buffer });
+  for (const value of [Number("abc"), -1, 1.5, "2", Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => build(value), { status: 400, code: "invalid_scope", message: /default_buffer/ });
+  }
+  assert.equal(build(undefined).fbmOptions.default_buffer, 0);
+  assert.equal(build(3).fbmOptions.default_buffer, 3);
 });

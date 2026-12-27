@@ -18,7 +18,7 @@ const options = {
 // Fetch every remote page before starting this database transaction.
 await manager.transaction(async (transaction) => {
   const projections = new Projections(transaction, options);
-  await projections.refresh({ marketplace_id: "market-1", orders, offers });
+  await projections.refresh({ marketplace_id: "market-1", orders, offers, observed_at });
 });
 ```
 
@@ -36,11 +36,18 @@ An existing offer absent from a complete offer array retains its identity but
 is blocked with `offer_not_observed`; observing it again clears that absence
 flag, not independent mapping incidents. An empty refresh recalculates reads.
 
-Returns `{orders, offers, quarantined, blocked_offers, issues}`. The first two
+`observed_at` is the UTC time the offer read started (default: now). A read
+older than the last one applied to an offer, including one that found it absent,
+is ignored for that offer; equal or newer reads overwrite it.
+
+Returns `{orders, offers, rejected_orders, quarantined, blocked_offers, issues}`. The first two
 counts describe supplied records; `quarantined` counts current reviewed or
 quarantined lines in the requested market; `blocked_offers` counts its blocked
 offers. Issues contain controlled codes/messages, not provider payloads. A
-malformed batch raises a controlled error and the caller must roll back.
+malformed order, or changed content at an already stored revision, is skipped,
+counted in `rejected_orders` and reported as `order_rejected`; the other orders
+are stored and the read job ends `partially_completed`. A malformed refresh or
+offer still raises a controlled error and the caller must roll back.
 Mapping/quantity problems instead retain affected records without rejecting
 unrelated lines.
 
@@ -88,7 +95,7 @@ release is proposed because this phase has no applied hold/debit to reverse.
 Proposals are persisted separately by source revision/effect/units and are
 idempotent on identical replay; earlier proposals are historical reports, not
 work to execute. The latest order projection is the current report. Changed
-content at the same source revision returns 409; older revisions cannot
+content at the same source revision is rejected; older revisions cannot
 replace newer observations.
 
 Matched, unblocked offer targets show
@@ -102,7 +109,9 @@ make targets null. Real quantity and applied held/debited counts are unchanged.
 
 Only the default buffer is supported. Matched offers report initial
 `buffer_version: 1`, null override and the configured effective default; there
-is no buffer-edit operation here. No historical manual accounting, native
+is no buffer-edit operation here. A default buffer that is not a nonnegative
+safe integer (for example a non-numeric `AMAZON_FBM_DEFAULT_BUFFER`) makes the
+service constructor fail with `invalid_scope`; unset or empty means 0. No historical manual accounting, native
 inventory-module locations, production concurrency, event delivery or
 activation baseline is proven by this read adapter. All write gates remain
 closed. Recalculation currently scans tracked enabled-market rows inside the

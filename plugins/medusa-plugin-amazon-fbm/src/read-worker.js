@@ -2,17 +2,22 @@ const { randomUUID } = require('node:crypto');
 
 const scope = service => [service.fbmOptions.environment, service.fbmOptions.seller_id];
 const leaseLost = () => Object.assign(new Error('lease_lost'), { code: 'lease_lost' });
+const LEASE_SECONDS = 300;
 const sanitizedIssue = () => ({ code: 'read_refresh_failed', message: 'A marketplace refresh could not be completed.' });
 
 // One durable claim per invocation. HTTP reads happen before the transaction;
 // the database lease fences projection capture, checkpointing and completion.
 async function runOnce(service) {
-  const job = await service.claimJob(`fbm-read-${randomUUID()}`, 300);
+  const job = await service.claimJob(`fbm-read-${randomUUID()}`, LEASE_SECONDS);
   if (!job) return null;
   const options = service.fbmOptions;
   const markets = job.marketplace_id ? [job.marketplace_id] : options.marketplace_ids;
   const results = { ...(job.marketplace_results || {}) };
   let terminal;
+  // Renewed between remote phases only; an expired or stolen lease stops the run.
+  const renew = async () => {
+    if (!await service.renewJob(job.id, job.lease_token, LEASE_SECONDS)) throw leaseLost();
+  };
   async function capture(marketplace, input, readError, last) {
     return service.activeManager_.transaction(async manager => {
       const locked = await manager.query(`WITH locked AS MATERIALIZED (
@@ -23,8 +28,10 @@ async function runOnce(service) {
       if (!locked.length) throw leaseLost();
       let summary;
       if (!readError) summary = await service.projections(manager).refresh(input);
-      results[marketplace] = { captured: !readError, issues: readError ? [sanitizedIssue()] :
-        summary?.quarantined > 0 ? [{ code: 'projection_review_required', message: 'Some captured lines or offers require review.' }] : [] };
+      const captureIssues = [];
+      if (summary?.rejected_orders > 0) captureIssues.push({ code: 'order_rejected', message: 'Some orders were rejected and not captured.' });
+      if (summary?.quarantined > 0) captureIssues.push({ code: 'projection_review_required', message: 'Some captured lines or offers require review.' });
+      results[marketplace] = { captured: !readError, issues: readError ? [sanitizedIssue()] : captureIssues };
       const entries = markets.map(market => results[market]).filter(Boolean);
       const issues = entries.flatMap(result => result.issues);
       const succeeded = entries.filter(result => result.captured && !result.issues.length).length;
@@ -64,14 +71,21 @@ async function runOnce(service) {
       try {
         if (!['orders', 'offers', 'reconciliation'].includes(job.kind) || !options.marketplace_ids.includes(market)) throw new Error('unsupported_read');
         if (job.kind !== 'offers') {
+          await renew();
           input.orders = await service.fbmClient.orders(market, options.history_cutoff);
           if (!Array.isArray(input.orders)) throw new Error('invalid_orders');
         }
         if (job.kind !== 'orders') {
+          await renew();
+          input.observed_at = new Date().toISOString();
           input.offers = await service.fbmClient.offers(market);
           if (!Array.isArray(input.offers)) throw new Error('invalid_offers');
         }
-      } catch (caught) { error = caught; }
+      } catch (caught) {
+        if (caught.code === 'lease_lost') throw caught;
+        error = caught;
+      }
+      await renew();
       try { await capture(market, input, error, index === pending.length - 1); }
       catch (caught) {
         if (caught.code === 'lease_lost') throw caught;

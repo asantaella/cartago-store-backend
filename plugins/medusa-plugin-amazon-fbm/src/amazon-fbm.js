@@ -23,13 +23,18 @@ class AmazonFbmService extends TransactionBaseService {
         typeof options.seller_id !== "string" || !options.seller_id.trim()) {
       throw failure(400, "invalid_scope");
     }
+    const buffer = options.default_buffer ?? 0;
+    if (!Number.isSafeInteger(buffer) || buffer < 0) {
+      throw Object.assign(failure(400, "invalid_scope"),
+        { message: "invalid_scope: default_buffer (AMAZON_FBM_DEFAULT_BUFFER) must be a nonnegative integer" });
+    }
     this.scope_ = [options.environment, options.seller_id];
     this.fbmOptions = {
       environment: options.environment,
       seller_id: options.seller_id,
       marketplace_ids: options.marketplace_ids ?? (options.environment === "mock" ? ["market-1"] : []),
       history_cutoff: options.history_cutoff || new Date(Date.now() - 30 * 86400000).toISOString(),
-      default_buffer: options.default_buffer ?? 0,
+      default_buffer: buffer,
     };
     // A grant check or a local summary read must not need provider credentials.
     let client;
