@@ -5,6 +5,8 @@ const { parseCorsOrigins } = require('medusa-core-utils');
 const { randomUUID, createHash } = require('node:crypto');
 const contract = require('../contract/openapi.json');
 const { enqueueResolution } = require('./resolution');
+const { publicSettings, updateSettings, checkConnection } = require('./settings');
+const { enqueueActivation, jobSnapshot, retryJob } = require('./activation');
 
 const failure = (status, code) => Object.assign(new Error(code), { status, code });
 const scope = service => [service.fbmOptions.environment, service.fbmOptions.seller_id];
@@ -122,14 +124,17 @@ function createRouter({ adminCors } = {}) {
       next();
     })(req, res, next);
   });
+  // Activation reviews carry one decision per outstanding line.
+  router.use('/activation/confirm', express.json({ limit: '1mb' }));
   router.use(express.json({ limit: '16kb' }));
   function route(method, path, contractPath, handler) {
     router[method](path, (req, res, next) => Promise.resolve().then(async () => {
       const required = contract.paths[contractPath][method]['x-required-grants'];
       await req.fbmService.authorize(req.fbmActor, required);
       if (req.params.id && req.params.id.length > 255) throw failure(400, 'invalid_input');
+      await req.fbmService.loadSettings();
       const result = await handler(req);
-      res.status(method === 'post' ? 202 : 200).json(result);
+      res.status(Number(Object.keys(contract.paths[contractPath][method].responses)[0])).json(result);
     }).catch(next));
   }
   for (const [path, name] of [['/overview', 'overview'], ['/orders', 'orders'], ['/products', 'products'], ['/incidents', 'incidents']]) {
@@ -153,7 +158,7 @@ function createRouter({ adminCors } = {}) {
     const [job] = await req.fbmService.activeManager_.query(`SELECT ${jobColumns} FROM amazon_fbm_job
       WHERE environment=$1 AND seller_id=$2 AND id=$3`, [...scope(req.fbmService), req.params.id]);
     if (!job) throw failure(404, 'not_found');
-    return jobProjection(job);
+    return { ...jobProjection(job), snapshot: await jobSnapshot(req.fbmService, job) };
   });
   route('post', '/jobs', '/jobs', async req => {
     const command = req.body;
@@ -169,6 +174,20 @@ function createRouter({ adminCors } = {}) {
     const job = await req.fbmService.enqueueJob(req.fbmActor, command, scopedKey);
     return { id: job.id, status: job.status };
   });
+  const actorKey = (req, ...command) => {
+    const key = req.get('Idempotency-Key');
+    if (typeof key !== 'string' || !/^[A-Za-z0-9._:-]{1,255}$/.test(key)) throw failure(400, 'invalid_input');
+    return createHash('sha256').update(JSON.stringify([req.fbmActor.id, ...command, key])).digest('hex');
+  };
+  route('get', '/settings', '/settings', async req => publicSettings(await req.fbmService.loadSettings()));
+  route('patch', '/settings', '/settings', req => updateSettings(req.fbmService, req.body));
+  route('post', '/connection/check', '/connection/check', req => checkConnection(req.fbmService));
+  for (const [path, kind] of [['/activation/preview', 'activation_preview'], ['/activation/confirm', 'activation_confirm']]) {
+    route('post', path, path, req => enqueueActivation(req.fbmService, req.fbmActor, kind, req.body, actorKey(req, kind)));
+  }
+  route('post', '/jobs/:id/retry', '/jobs/{id}/retry', req => retryJob(req.fbmService, req.fbmActor, req.params.id,
+    actorKey(req, 'retry_job', req.params.id)));
+  require('./buffer-route').registerBufferRoute(route, failure);
   route('post', '/incidents/:id/resolve', '/incidents/{id}/resolve', async req => {
     const key = req.get('Idempotency-Key');
     if (typeof key !== 'string' || !/^[A-Za-z0-9._:-]{1,255}$/.test(key)) throw failure(400, 'invalid_input');

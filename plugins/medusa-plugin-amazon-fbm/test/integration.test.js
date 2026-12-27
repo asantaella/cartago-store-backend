@@ -33,7 +33,7 @@ test('Admin reconciliation reads the standalone mock without applying stock or p
   let tick;
   const container = { resolve(name) {
     if (name === 'jobSchedulerService') return {
-      create: async (name, data, schedule, handler) => { tick = handler; }
+      create: async (name, data, schedule, handler) => { if (name === 'amazon-fbm-read') tick = handler; }
     };
     assert.equal(name, 'amazonFbmService');
     return service;

@@ -158,3 +158,13 @@ test('in dry-run the review records decisions without ledger effects', async t =
   assert.equal((await h.db.query('SELECT count(*)::int AS n FROM amazon_fbm_movement'))[0].n, 0);
   assert.equal((await h.db.query('SELECT count(*)::int AS n FROM amazon_fbm_ledger_line'))[0].n, 0);
 });
+
+test('a review whose requester lost the manage grant before it runs fails as forbidden and changes nothing', async t => {
+  const h = await setup(t);
+  const id = await h.incident('oversale');
+  const { body: queued } = await h.post(id, body());
+  await h.db.query("DELETE FROM amazon_fbm_grant WHERE admin_id='manager' AND permission='amazon_fbm.manage'");
+  assert.deepEqual(await runOnce(h.service), { id: queued.id, status: 'failed' });
+  assert.deepEqual((await h.job(queued.id)).issues.map(issue => issue.code), ['forbidden']);
+  assert.equal((await h.read(id)).status, 'open');
+});

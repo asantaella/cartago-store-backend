@@ -1,6 +1,6 @@
 # Read projections and dry-run reports
 
-Phase 2 provides scoped, nonpersonal reads and **proposals only**. It does not
+Projections provide scoped, nonpersonal reads and, in dry-run, **proposals only**. This module does not
 write host stock, create native orders, create movements, advance live cursors,
 execute simulations, resolve incidents, or authorize publication/activation.
 
@@ -50,6 +50,17 @@ are stored and the read job ends `partially_completed`. A malformed refresh or
 offer still raises a controlled error and the caller must roll back.
 Mapping/quantity problems instead retain affected records without rejecting
 unrelated lines.
+
+`refresh` also returns `intake`, the matched or blocked lines of the market that
+the read worker and activation review apply through the ledger. An oversale
+incident blocks publication only; it does not quarantine lines. With
+`writes_active`, demand already applied to checkout stock is not subtracted
+again and lines carry no `dry_run_*` issues. Line `held_units`, `debited_units`
+and `movements` are still not projected; the ledger is the record.
+
+A capture with rejected orders keeps the previous `last_success_at` and stores
+`issues` on the poll, as do intake conflicts, so publication does not raise
+stock on it.
 
 Read methods are `orders(query)`, `products(query)`, `incidents(query)`,
 `order(localId)` and `overview(query)`. They return the corresponding OpenAPI
@@ -104,17 +115,15 @@ Demand is aggregated once per variant across enabled markets, so every linked
 market sees the same shared-pool target. This target describes a hypothetical
 post-effect state, **not an instruction to send to Amazon**. Simulated shortage
 reports target zero and a `simulated_shortage` block; it does not create an
-actual oversale incident. Unknown/quarantined demand or disappeared offers
-make targets null. Real quantity and applied held/debited counts are unchanged.
+actual oversale incident. Blocked offers (mapping incidents or disappeared
+offers) report target 0. Real quantity and applied held/debited counts are unchanged.
 
-Only the default buffer is supported. Matched offers report initial
-`buffer_version: 1`, null override and the configured effective default; there
-is no buffer-edit operation here. A default buffer that is not a nonnegative
+Matched offers report the per-variant buffer override and its version, or
+`buffer_version: 1`, a null override and the settings default. A default buffer that is not a nonnegative
 safe integer (for example a non-numeric `AMAZON_FBM_DEFAULT_BUFFER`) makes the
 service constructor fail with `invalid_scope`; unset or empty means 0. No historical manual accounting, native
 inventory-module locations, production concurrency, event delivery or
-activation baseline is proven by this read adapter. All write gates remain
-closed. Recalculation currently scans tracked enabled-market rows inside the
+activation baseline is proven by this read adapter. Recalculation currently scans tracked enabled-market rows inside the
 transaction; production-volume sizing remains an operational follow-up.
 
 ## Verification

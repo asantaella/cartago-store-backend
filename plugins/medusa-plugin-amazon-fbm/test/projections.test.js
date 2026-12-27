@@ -166,7 +166,7 @@ test("complete offer reads quarantine disappearance without deleting identity, a
   await refresh(db, { offers: [], marketplace_id: "market-1" });
   const absent = (await p.products({})).items[0];
   assert.equal(absent.id, original.id);
-  assert.equal(absent.target_quantity, null);
+  assert.equal(absent.target_quantity, 0);
   assert.ok(absent.blocks.some((x) => x.code === "offer_not_observed"));
   await refresh(db, { marketplace_id: "market-1" });
   assert.equal((await p.products({})).items[0].sync_status, "blocked");
@@ -263,4 +263,21 @@ test("an open ledger oversale blocks the offer with its own review code, not a m
   const product = (await new Projections(db.manager, options).products({})).items[0];
   assert.deepEqual(product.blocks.map((x) => x.code), ["oversale_review_required"]);
   assert.equal(product.sync_status, "blocked");
+});
+
+test("a poll with rejected orders records issues and does not count as successful", async (t) => {
+  const db = await database(t);
+  const poll = async () => (await db.query("SELECT data FROM amazon_fbm_projection WHERE kind='polls'"))[0].data;
+  await refresh(db, { orders: [order()], marketplace_id: "market-1" });
+  const good = await poll();
+  assert.deepEqual(good.issues, []);
+  const malformed = order("malformed");
+  malformed.lines[0].seller_sku = "";
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  await refresh(db, { orders: [malformed], marketplace_id: "market-1" });
+  assert.equal((await poll()).last_success_at, good.last_success_at);
+  assert.deepEqual((await poll()).issues.map((x) => x.code), ["order_rejected"]);
+  await refresh(db, { orders: [], marketplace_id: "market-1" });
+  assert.ok((await poll()).last_success_at > good.last_success_at);
+  assert.deepEqual((await poll()).issues, []);
 });

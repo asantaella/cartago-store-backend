@@ -3,6 +3,8 @@ const { randomUUID } = require("node:crypto");
 
 const { Projections } = require("./projections");
 const { createClient } = require("./sp-api");
+const { Ledger } = require("./ledger");
+const { readSettings } = require("./settings");
 
 const permissions = ["amazon_fbm.read", "amazon_fbm.pii", "amazon_fbm.manage"];
 function failure(status, code) {
@@ -35,6 +37,8 @@ class AmazonFbmService extends TransactionBaseService {
       marketplace_ids: options.marketplace_ids ?? (options.environment === "mock" ? ["market-1"] : []),
       history_cutoff: options.history_cutoff || new Date(Date.now() - 30 * 86400000).toISOString(),
       default_buffer: buffer,
+      warehouse_id: options.warehouse_id || "default",
+      writes_active: false,
     };
     // A grant check or a local summary read must not need provider credentials.
     let client;
@@ -43,7 +47,48 @@ class AmazonFbmService extends TransactionBaseService {
       orders: (...args) => provider().orders(...args),
       offers: (...args) => provider().offers(...args),
       customer: (...args) => provider().customer(...args),
+      listing: (...args) => provider().listing(...args),
+      // The only Amazon write: mode is rechecked against the database right before it.
+      setQuantity: async (...args) => {
+        await this.loadSettings();
+        if (!this.writesActive()) throw failure(409, "writes_inactive");
+        return provider().setQuantity(...args);
+      },
     };
+  }
+
+  // Loads the persisted settings and makes this instance follow them.
+  async loadSettings(manager = this.activeManager_, lock = "") {
+    const row = await readSettings(this, manager, lock);
+    this.applySettings(row);
+    return row;
+  }
+
+  applySettings(row) {
+    this.settings_ = row;
+    const active = this.writesActive();
+    Object.assign(this.fbmOptions, { marketplace_ids: row.marketplace_ids, default_buffer: row.default_buffer,
+      history_cutoff: row.history_cutoff.toISOString(), warehouse_id: row.warehouse_id, writes_active: active });
+    if (active) {
+      this.ledger = this.ledger_ = new Ledger(this.activeManager_, { environment: this.fbmOptions.environment,
+        seller_id: this.fbmOptions.seller_id, warehouse_id: row.warehouse_id, mode: "active" });
+    } else if (this.ledger && this.ledger === this.ledger_) {
+      this.ledger = undefined;
+    }
+  }
+
+  // Reflects the settings last loaded by this instance. Live writes are never enabled.
+  writesActive() {
+    return this.settings_?.mode === "active" && this.fbmOptions.environment === "mock";
+  }
+
+  async queuePublication(manager, variantIds, reason) {
+    await this.loadSettings(manager);
+    return require("./publisher").queuePublication(this, manager, variantIds, reason);
+  }
+
+  async runPublication(job) {
+    return require("./publisher").runPublication(this, job);
   }
 
   projections(manager = this.activeManager_) {
@@ -152,9 +197,10 @@ class AmazonFbmService extends TransactionBaseService {
   }
 
   capabilities() {
+    const active = this.writesActive();
     return {
-      mode: "dry-run", inventory_writes: false, amazon_writes: false,
-      reason: "host_write_guarantees_unproven",
+      mode: active ? "active" : "dry-run", inventory_writes: active, amazon_writes: active,
+      reason: active ? null : "host_write_guarantees_unproven",
     };
   }
 }

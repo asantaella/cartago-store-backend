@@ -162,6 +162,8 @@ test('read worker sanitizes terminal failures and preserves partial marketplace 
   const f = await fixture(t);
   await f.grant('read', 'manage');
   const { runOnce } = require('../src/admin');
+  // Settings are seeded from these options on first use, so both markets are configured up front.
+  f.service.fbmOptions.marketplace_ids.push('market-2');
   f.service.fbmClient.orders = async () => { throw Object.assign(new Error('SECRET BUYER provider payload'), { status: 503 }); };
   const failed = await f.request('/jobs', { method: 'POST', headers: { 'Idempotency-Key': 'failed-1' }, body: { kind: 'orders', marketplace_id: 'market-1' } });
   assert.equal((await runOnce(f.service)).status, 'failed');
@@ -170,7 +172,6 @@ test('read worker sanitizes terminal failures and preserves partial marketplace 
   assert.deepEqual(failure.body.progress, { processed: 1, succeeded: 0, failed: 1, total: 1 });
   assert.ok(!JSON.stringify(failure.body).includes('SECRET'));
   assert.equal(await f.service.claimJob('another-worker'), null);
-  f.service.fbmOptions.marketplace_ids.push('market-2');
   f.service.fbmClient.orders = async market => { if (market === 'market-2') throw new Error('SECRET'); return []; };
   const multi = await f.service.enqueueJob({ id: 'admin-test' }, { kind: 'reconciliation' }, 'internal-markets');
   assert.equal((await runOnce(f.service)).status, 'partially_completed');
