@@ -2,6 +2,8 @@ import { MedusaRequest, MedusaResponse } from "@medusajs/medusa";
 import { NextFunction } from "express";
 import ShippingSurchargeService from "../../services/shipping-surcharge";
 import DraftOrderPricingService from "../../services/draft-order-pricing";
+import { restoreCatalogGrossPrices } from "./catalog-gross-price";
+import { saveCartKeepingPaymentSessions } from "./cart-persistence";
 
 export async function applyDraftOrderSurchargeOnCreate(
   req: MedusaRequest,
@@ -59,25 +61,51 @@ async function persistCreatedDraftOrder(
   if (!cartId) return body;
 
   await manager.transaction(async (tm: any) => {
-    const cart = await cartService.withTransaction(tm).retrieveWithTotals(cartId, {
-      relations: [
-        "items",
-        "items.variant",
-        "items.tax_lines",
-        "items.adjustments",
-        "shipping_methods",
-        "shipping_methods.tax_lines",
-        "shipping_methods.shipping_option",
-        "shipping_address",
-        "region",
-        "region.tax_rates",
-        "region.payment_providers",
-        "discounts",
-        "discounts.rule",
-        "gift_cards",
-        "payment_sessions",
-      ],
+    const cartRelations = [
+      "items",
+      "items.variant",
+      "items.tax_lines",
+      "items.adjustments",
+      "shipping_methods",
+      "shipping_methods.tax_lines",
+      "shipping_methods.shipping_option",
+      "shipping_address",
+      "region",
+      "region.tax_rates",
+      "region.payment_providers",
+      "discounts",
+      "discounts.rule",
+      "gift_cards",
+      "payment_sessions",
+    ];
+    const cartServiceTx = cartService.withTransaction(tm);
+    let cart = await cartServiceTx.retrieveWithTotals(cartId, {
+      relations: cartRelations,
     });
+
+    // The admin UI sends catalog prices without tax; store them as the
+    // tax-inclusive catalog price so Medusa does not add the tax a second time.
+    const pricesChanged = await restoreCatalogGrossPrices(
+      cart.items || [],
+      cart.region_id,
+      spanishTaxService.isTaxExemptAddress(
+        cart.shipping_address?.country_code ?? "",
+        cart.shipping_address?.postal_code,
+      ),
+      {
+        pricingService: req.scope.resolve("pricingService").withTransaction(tm),
+        lineItemService: req.scope
+          .resolve("lineItemService")
+          .withTransaction(tm),
+      },
+    );
+    if (pricesChanged) {
+      // Discount adjustments were calculated on the tax-exclusive price.
+      await cartServiceTx.refreshAdjustments_(cart);
+      cart = await cartServiceTx.retrieveWithTotals(cartId, {
+        relations: cartRelations,
+      });
+    }
 
     surchargeService.apply(cart);
     pricingService.applyTaxPricing(cart, spanishTaxService);
@@ -91,7 +119,7 @@ async function persistCreatedDraftOrder(
     if (cart.shipping_methods?.length) {
       await shippingMethodRepository.save(cart.shipping_methods);
     }
-    await tm.getRepository("Cart").save(cart);
+    await saveCartKeepingPaymentSessions(tm, cart);
 
     draftOrder.cart = cart;
   });

@@ -28,6 +28,7 @@
     "tests",
     "**/*.spec.js",
     "**/*.spec.ts",
+    "src/api/middlewares/__tests__",
     "node_modules",
     ".eslintrc.js"
   ]
