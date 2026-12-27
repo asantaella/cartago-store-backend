@@ -48,3 +48,12 @@ of that transition (`debited_units` includes converted holds).
 
 Lock order: line state row, then variant row. Direct SQL emits **no Medusa
 variant events**: callers must emit or queue publication after commit (phase 4).
+
+## Manually accounted units
+
+`account(manager, {order_id, line_id, variant_id, units, job_id})` records units
+an operator confirmed were already deducted outside the plugin (SKU recovery
+review). It changes no stock, refuses a line that already has applied state
+(409 `line_already_applied`) and appends one `already_accounted` movement. Later
+transitions treat those units as debited and consume only the outstanding rest.
+Like `apply`, it refuses in dry-run.

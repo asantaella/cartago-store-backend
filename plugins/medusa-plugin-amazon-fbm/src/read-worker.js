@@ -3,6 +3,7 @@ const { randomUUID } = require('node:crypto');
 const scope = service => [service.fbmOptions.environment, service.fbmOptions.seller_id];
 const leaseLost = () => Object.assign(new Error('lease_lost'), { code: 'lease_lost' });
 const LEASE_SECONDS = 300;
+// Incident reviews share the queue and are dispatched to their own worker.
 const sanitizedIssue = () => ({ code: 'read_refresh_failed', message: 'A marketplace refresh could not be completed.' });
 
 // One durable claim per invocation. HTTP reads happen before the transaction;
@@ -10,6 +11,7 @@ const sanitizedIssue = () => ({ code: 'read_refresh_failed', message: 'A marketp
 async function runOnce(service) {
   const job = await service.claimJob(`fbm-read-${randomUUID()}`, LEASE_SECONDS);
   if (!job) return null;
+  if (job.kind === 'incident_review') return require('./resolution').runResolution(service, job);
   const options = service.fbmOptions;
   const markets = job.marketplace_id ? [job.marketplace_id] : options.marketplace_ids;
   const results = { ...(job.marketplace_results || {}) };

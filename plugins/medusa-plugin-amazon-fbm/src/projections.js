@@ -53,7 +53,18 @@ class Projections {
   }
   async incident(market, sku, bound, code, affected) {
     const identity = JSON.stringify([market, sku, sku === null ? affected?.line_id : null]);
-    const old = (await this.rows("incidents")).find((r) => r.identity === identity);
+    const all = await this.rows("incidents");
+    let old = all.find((r) => r.identity === identity);
+    // A line already covered by a resolved allocation review is not reopened by
+    // later refreshes. Any SKU identity problem after resolution is new work.
+    if (affected && !code.startsWith("sku_") && all.some((r) => r.marketplace_id === market && r.data.seller_sku === sku &&
+        r.data.status === "resolved" && r.data.affected_lines.some((l) => isDeepStrictEqual(l, affected)))) return;
+    if (old?.data.status === "resolved") {
+      // Keep the audited resolution as history and free the active identity.
+      await this.manager.query("UPDATE amazon_fbm_projection SET identity=$2 WHERE id=$1",
+        [old.id, JSON.stringify([...JSON.parse(identity), old.id])]);
+      old = undefined;
+    }
     const id = old?.id || randomUUID();
     const lines = [...(old?.data.affected_lines || [])];
     if (affected) {
@@ -76,7 +87,8 @@ class Projections {
     const existing = (await this.rows("incidents")).find((r) => r.data.seller_sku === sku && r.data.status !== "resolved" &&
       (!affected || r.data.type !== "allocation" || r.data.affected_lines.some((l) => l.line_id === affected.line_id)));
     return { variant, status, bound: bound || variant?.id || null, blocks: existing || status !== "matched" ?
-      [issue(status === "matched" ? existing?.data.type === "allocation" ? "allocation_review_required" : "mapping_review_required" : `sku_${status}`, "Exact SKU mapping requires explicit manual review.")] : [] };
+      [status === "matched" && existing?.data.type === "oversale" ? issue("oversale_review_required", "An oversale incident blocks publication until manually resolved.") :
+      issue(status === "matched" ? existing?.data.type === "allocation" ? "allocation_review_required" : "mapping_review_required" : `sku_${status}`, "Exact SKU mapping requires explicit manual review.")] : [] };
   }
   async putOrder(raw, marketplace_id) {
     const source = sourceOrder(raw);

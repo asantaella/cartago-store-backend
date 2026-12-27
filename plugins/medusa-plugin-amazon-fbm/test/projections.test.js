@@ -251,3 +251,16 @@ test("the service rejects a default buffer that is not a nonnegative safe intege
   assert.equal(build(undefined).fbmOptions.default_buffer, 0);
   assert.equal(build(3).fbmOptions.default_buffer, 3);
 });
+
+test("an open ledger oversale blocks the offer with its own review code, not a mapping review", async (t) => {
+  const db = await database(t);
+  const data = { id: "00000000-0000-4000-8000-000000000001", type: "oversale", status: "open", variant_id: "variant-1", seller_sku: "EXACT",
+    marketplace_id: "market-1", shortage_units: 2, affected_lines: [], created_at: "2026-12-01T00:00:00Z", version: 1,
+    resolved_at: null, resolved_by: null, resolution_reason: null };
+  await db.query(`INSERT INTO amazon_fbm_projection(id,environment,seller_id,kind,identity,marketplace_id,data)
+    VALUES($1,'mock','seller-test','incidents',$2,'market-1',$3::jsonb)`, [data.id, JSON.stringify(["oversale", "variant-1"]), JSON.stringify(data)]);
+  await refresh(db, { orders: [], offers: [offer()], marketplace_id: "market-1" });
+  const product = (await new Projections(db.manager, options).products({})).items[0];
+  assert.deepEqual(product.blocks.map((x) => x.code), ["oversale_review_required"]);
+  assert.equal(product.sync_status, "blocked");
+});
