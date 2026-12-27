@@ -83,6 +83,8 @@ async function setup(t, { environment = 'mock', quantity = 20 } = {}) {
   const confirm = (snapshot, line_decisions = decisions(snapshot), options) => request('POST', '/activation/confirm',
     { snapshot_id: snapshot.id, expected_version: snapshot.version, line_decisions }, options);
   const activate = async () => {
+    // Preview requires a recent clean capture of every enabled market.
+    assert.equal((await read('reconciliation')).status, 'completed');
     const response = await confirm(await preview());
     assert.equal(response.status, 202, JSON.stringify(response.body));
     assert.equal((await runOnce(service)).status, 'completed');

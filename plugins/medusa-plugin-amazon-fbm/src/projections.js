@@ -223,7 +223,9 @@ class Projections {
   async recordPoll(marketplace_id, issues) {
     const old = (await this.rows("polls")).find((r) => r.identity === marketplace_id);
     const last_success_at = issues.length ? old?.data.last_success_at ?? null : new Date().toISOString();
-    await this.put("polls", marketplace_id, marketplace_id, { last_success_at, issues });
+    // The cutoff the successful capture read from, so a review cannot reach back past it.
+    const history_cutoff = issues.length ? old?.data.history_cutoff ?? null : this.cutoff;
+    await this.put("polls", marketplace_id, marketplace_id, { last_success_at, history_cutoff, issues });
   }
   async page(kind, query, sorts, enums = {}, dates = false) {
     if (!query || typeof query !== "object" || Array.isArray(query)) throw failure(400, "invalid_query");

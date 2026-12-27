@@ -168,8 +168,13 @@ test("mock delayed listing acceptance persists even when the accepting HTTP resp
     body: JSON.stringify({ productType: "PRODUCT", patches: [{ op: "replace", path: "/attributes/fulfillment_availability", value: [{ fulfillment_channel_code: "DEFAULT", quantity: 3 }] }] }),
   })
   await assert.rejects(patch)
-  await new Promise(resolve => setTimeout(resolve, 120))
-  assert.equal((await client.offers("market-1"))[0].observed_quantity, 3)
+  // The mock applies the accepted write after its delay; poll instead of a fixed sleep.
+  let observed
+  for (let i = 0; i < 40 && observed !== 3; i++) {
+    await new Promise(resolve => setTimeout(resolve, 50))
+    observed = (await client.offers("market-1"))[0].observed_quantity
+  }
+  assert.equal(observed, 3)
 })
 
 test("permanent OAuth rejection is never retried as an expired provider access token", async t => {

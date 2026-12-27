@@ -299,6 +299,21 @@ test('permanent rejections are not retried', async t => {
   assert.equal(await s.run(), null);
 });
 
+test('a permanent rejection fails the variant even when another offer is deferred', async t => {
+  const s = await setup(t);
+  await s.remote(10, 'market-1');
+  await s.remote(2, 'market-2');
+  const write = s.service.fbmClient.setQuantity;
+  s.service.fbmClient.setQuantity = async (market, ...rest) => {
+    if (market === 'market-1') throw Object.assign(new Error('x'), { code: 'amazon_not_authorized', status: 403 });
+    return write(market, ...rest);
+  };
+  const result = await s.publish();
+  assert.deepEqual((await s.issues(result.id)).sort(), ['amazon_not_authorized', 'increase_deferred']);
+  assert.equal((await s.outbox()).status, 'failed');
+  assert.equal(await s.run(), null);
+});
+
 test('a listing without FBM availability is never turned into one', async t => {
   const s = await setup(t);
   await s.control('listing', { seller_sku: SKU, marketplace_id: 'market-1', quantity: null, other_channels: [{ fulfillmentChannelCode: 'AMAZON_EU', quantity: 4 }] });

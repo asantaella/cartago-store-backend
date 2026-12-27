@@ -30,20 +30,23 @@ nothing is queued or sent.
 | Timeout | Read back first; resend only after 3 more read-backs show the old value |
 | Other 4xx | Permanent issue, no retry until the variant is queued again |
 
-After 6 attempts the variant is `failed` until it is queued again. A delayed retry
+After 6 attempts the variant is `failed` until it is queued again (`POST /jobs/{id}/retry` on the stock job does that). A delayed retry
 appears as a `stock` job in `running` state whose lease expires at the retry time.
 
 Issues carry only a code and a fixed message: no credentials, headers or bodies.
 
 ## Unexplained drops
 
-Each verified write records the quantity left on Amazon. When a later live read
-is lower than that (or than an in-flight write), the drop time is stored and
-increases are deferred until an `orders` intake created after the drop completes
-cleanly for that market. The publisher queues that intake itself, keyed
-`publication-intake:<market>:<drop time>`. If the intake fails, the same key is
-not requeued: the next scheduled or operator poll clears the drop. Reductions
-are never held back.
+Each verified write records the quantity left on Amazon; before the first one,
+the baseline is the quantity captured with the last offer read. When a later live
+read is lower than that (or than an in-flight write), the drop time is stored and
+the publisher queues an `orders` intake for that market at once, keyed
+`publication-intake:<market>:<drop time>`. Increases stay deferred until that
+intake, or one created after it, completes cleanly; the anchor is the job, so a
+wall-clock step cannot let an earlier poll count. If the intake fails, the same
+key is not requeued: the next scheduled or operator poll clears the drop. A
+clean intake requeues every deferred increase at once. Reductions are never held
+back.
 
 ## Residual risk
 

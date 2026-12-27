@@ -105,7 +105,7 @@ async function compute(service, manager, variantId) {
   [...scope(service), service.fbmOptions.marketplace_ids, variantId]);
   const available = variant && !variant.deleted_at ? Math.max(0, variant.inventory_quantity - effective_buffer) : 0;
   return { revision: row?.revision, offers: rows.map(({ marketplace_id, data }) => ({
-    market: marketplace_id, sku: data.seller_sku,
+    market: marketplace_id, sku: data.seller_sku, captured: data.observed_quantity ?? null,
     target: oversold || data.match_status !== 'matched' || data.seller_sku !== variant?.sku ? 0 : available,
   })) };
 }
@@ -130,23 +130,30 @@ async function increaseAllowed(service, variantId, offer) {
     !latest.result.issues?.some(i => ['order_rejected', 'read_refresh_failed'].includes(i.code)));
 }
 
-// True once an orders intake created after the unexplained drop captured the
-// market cleanly, so any sale behind that drop is already in Medusa stock.
-async function intakeAfter(service, market, since) {
-  const rows = await service.activeManager_.query(`SELECT 1 FROM amazon_fbm_job WHERE environment=$1 AND seller_id=$2
-    AND kind IN ('orders','reconciliation') AND created_at > $4::timestamptz AND status IN ('completed','partially_completed')
-    AND (marketplace_results->$3->>'captured')::boolean IS TRUE
-    AND NOT coalesce(marketplace_results->$3->'issues' @> '[{"code":"order_rejected"}]', false)
-    AND NOT coalesce(marketplace_results->$3->'issues' @> '[{"code":"read_refresh_failed"}]', false) LIMIT 1`,
-  [...scope(service), market, since]);
+// True once the intake requested for the unexplained drop, or a later one,
+// captured the market cleanly, so any sale behind that drop is already in
+// Medusa stock. Anchored on the requested job, not on wall-clock order alone.
+async function intakeAfter(service, market, intakeId) {
+  const rows = await service.activeManager_.query(`SELECT 1 FROM amazon_fbm_job j, amazon_fbm_job r
+    WHERE r.id=$4 AND j.environment=$1 AND j.seller_id=$2 AND (j.id=r.id OR j.created_at > r.created_at)
+    AND j.kind IN ('orders','reconciliation') AND j.status IN ('completed','partially_completed')
+    AND (j.marketplace_results->$3->>'captured')::boolean IS TRUE
+    AND NOT coalesce(j.marketplace_results->$3->'issues' @> '[{"code":"order_rejected"}]', false)
+    AND NOT coalesce(j.marketplace_results->$3->'issues' @> '[{"code":"read_refresh_failed"}]', false) LIMIT 1`,
+  [...scope(service), market, intakeId]);
   return rows.length > 0;
 }
 
-// Queues one orders read for the market per unexplained drop (idempotent key).
+// Queues one orders read for the market per unexplained drop (idempotent key)
+// and returns its job id.
 async function requestIntake(service, market, since) {
+  const key = `publication-intake:${market}:${since}`;
   await service.activeManager_.query(`INSERT INTO amazon_fbm_job(id,environment,seller_id,kind,marketplace_id,idempotency_key)
     VALUES($1,$2,$3,'orders',$4,$5) ON CONFLICT (environment,seller_id,idempotency_key) DO NOTHING`,
-  [randomUUID(), ...scope(service), market, `publication-intake:${market}:${since}`]);
+  [randomUUID(), ...scope(service), market, key]);
+  const [job] = await service.activeManager_.query(`SELECT id FROM amazon_fbm_job
+    WHERE environment=$1 AND seller_id=$2 AND idempotency_key=$3`, [...scope(service), key]);
+  return job.id;
 }
 
 function classify(error) {
@@ -176,7 +183,8 @@ async function publishOffer(service, context, item, phase) {
   const verified = async () => {
     delete row.submissions[key];
     row.observations = row.observations || {};
-    row.observations[key] = { quantity: offer.target, drop_at: row.observations[key]?.drop_at ?? null };
+    const drop = row.observations[key];
+    row.observations[key] = { quantity: offer.target, drop_at: drop?.drop_at ?? null, intake_id: drop?.intake_id ?? null };
     await save();
     return { kind: 'verified' };
   };
@@ -191,13 +199,20 @@ async function publishOffer(service, context, item, phase) {
   // explain it, is an unpolled Amazon sale: remember when it was first seen.
   row.observations = row.observations || {};
   const seen = row.observations[key];
-  const expected = sent ? sent.quantity : seen?.quantity;
+  // Before any own write the baseline is the quantity captured with the last offer read.
+  const expected = seen ? (sent ? sent.quantity : seen.quantity) : offer.captured;
   let dropAt = seen?.drop_at || null;
+  let intakeId = seen?.intake_id || null;
   if (expected !== undefined && expected !== null && live.quantity < expected && !dropAt) {
     dropAt = (await service.activeManager_.query('SELECT clock_timestamp() AS now'))[0].now.toISOString();
   }
-  row.observations[key] = { quantity: live.quantity, drop_at: dropAt };
-  if (dropAt && await intakeAfter(service, offer.market, dropAt)) row.observations[key].drop_at = dropAt = null;
+  // The intake is requested when the drop is first seen, so it is causally after it.
+  if (dropAt && !intakeId) intakeId = await requestIntake(service, offer.market, dropAt);
+  row.observations[key] = { quantity: live.quantity, drop_at: dropAt, intake_id: intakeId };
+  if (dropAt && await intakeAfter(service, offer.market, intakeId)) {
+    row.observations[key].drop_at = dropAt = null;
+    row.observations[key].intake_id = intakeId = null;
+  }
   await save();
   if (live.quantity === offer.target && (!sent || sent.quantity === offer.target)) return verified();
   if (sent && sent.quantity === offer.target && !sent.resend && sent.checks < VERIFY_BEFORE_RESEND) {
@@ -208,10 +223,7 @@ async function publishOffer(service, context, item, phase) {
   // A write still in flight may yet apply, so the lower value is the baseline.
   if (offer.target > Math.min(live.quantity, sent?.quantity ?? live.quantity)) {
     if (phase === 'reduce') return { kind: 'increase' };
-    if (dropAt) {
-      await requestIntake(service, offer.market, dropAt);
-      return { kind: 'deferred', code: 'increase_deferred' };
-    }
+    if (dropAt) return { kind: 'deferred', code: 'increase_deferred' };
     if (!await increaseAllowed(service, row.variant_id, offer)) return { kind: 'deferred', code: 'increase_deferred' };
   }
 
@@ -274,8 +286,9 @@ async function saveRow(service, manager, token, row, outcomes, observed) {
       const backoff = Math.min(MAX_RETRY_MS, base * 2 ** (attempts - 1) + Math.floor(Math.random() * base));
       delay = Math.max(backoff, ...outcomes.map(o => o.retryAfter || 0));
     }
-  } else if ((first = has('deferred'))) { status = 'pending'; attempts = row.attempts; delay = service.fbmOptions.publication_retry_ms ?? DEFER_MS; }
-  else if ((first = has('permanent'))) status = 'failed';
+  } else if ((first = has('permanent'))) status = 'failed';
+  // A permanent rejection wins over a deferral: otherwise the rejected write is resent every cycle.
+  else if ((first = has('deferred'))) { status = 'pending'; attempts = row.attempts; delay = service.fbmOptions.publication_retry_ms ?? DEFER_MS; }
   await manager.query(`UPDATE amazon_fbm_publication SET locked_token=NULL,locked_until=NULL,
     last_observed_quantity=coalesce($5,last_observed_quantity)
     WHERE environment=$1 AND seller_id=$2 AND variant_id=$3 AND locked_token=$4`,
