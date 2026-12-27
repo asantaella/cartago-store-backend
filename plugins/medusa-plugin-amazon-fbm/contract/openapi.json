@@ -1,0 +1,3982 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Amazon FBM Admin API",
+    "version": "0.1.0",
+    "description": "Phase 1 design contract for the separate Admin dashboard. Runtime HTTP routes, Amazon calls and workers are implemented in later phases. Medusa Admin authentication AND explicit server-side grants are mandatory, denied by default. Scope all records and commands to the configured seller and environment. No endpoint may bypass inventory safety, return provider payloads or accept credentials."
+  },
+  "x-implementation-status": "design-contract",
+  "servers": [
+    {
+      "url": "/admin/amazon-fbm"
+    }
+  ],
+  "tags": [
+    {
+      "name": "overview"
+    },
+    {
+      "name": "orders"
+    },
+    {
+      "name": "products"
+    },
+    {
+      "name": "variants"
+    },
+    {
+      "name": "incidents"
+    },
+    {
+      "name": "jobs"
+    },
+    {
+      "name": "settings"
+    },
+    {
+      "name": "connection"
+    },
+    {
+      "name": "activation"
+    }
+  ],
+  "security": [
+    {
+      "medusaAdminSession": []
+    },
+    {
+      "medusaAdminToken": []
+    }
+  ],
+  "paths": {
+    "/overview": {
+      "get": {
+        "operationId": "getAmazonFbmOverview",
+        "summary": "Read stock integration health and order counts",
+        "description": "Read stock integration health and order counts",
+        "tags": [
+          "overview"
+        ],
+        "security": [
+          {
+            "medusaAdminSession": []
+          },
+          {
+            "medusaAdminToken": []
+          }
+        ],
+        "x-required-grants": [
+          "amazon_fbm.read"
+        ],
+        "x-grants-denied-by-default": true,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Marketplace"
+          },
+          {
+            "$ref": "#/components/parameters/From"
+          },
+          {
+            "$ref": "#/components/parameters/To"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Overview"
+                },
+                "example": {
+                  "orders_count": 12,
+                  "open_incidents_count": 1,
+                  "blocked_variants_count": 1,
+                  "pending_jobs_count": 2,
+                  "polls": [
+                    {
+                      "marketplace_id": "market-1",
+                      "last_success_at": "2026-12-25T10:00:00Z",
+                      "status": "healthy"
+                    }
+                  ],
+                  "sync_health": "degraded",
+                  "generated_at": "2026-12-25T10:00:00Z"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/Throttled"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        }
+      }
+    },
+    "/orders": {
+      "get": {
+        "operationId": "listAmazonFbmOrders",
+        "summary": "List nonpersonal Amazon order summaries",
+        "description": "List nonpersonal Amazon order summaries",
+        "tags": [
+          "orders"
+        ],
+        "security": [
+          {
+            "medusaAdminSession": []
+          },
+          {
+            "medusaAdminToken": []
+          }
+        ],
+        "x-required-grants": [
+          "amazon_fbm.read"
+        ],
+        "x-grants-denied-by-default": true,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Marketplace"
+          },
+          {
+            "$ref": "#/components/parameters/From"
+          },
+          {
+            "$ref": "#/components/parameters/To"
+          },
+          {
+            "$ref": "#/components/parameters/Sku"
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/OrderStatus"
+            },
+            "example": "unshipped",
+            "description": "Order status filter."
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Offset"
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "-purchased_at",
+                "purchased_at",
+                "-updated_at",
+                "updated_at",
+                "id"
+              ]
+            },
+            "example": "-purchased_at",
+            "description": "Allowlisted primary ordering; the local ID ascending is always appended as a stable tie-break."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrdersPage"
+                },
+                "example": {
+                  "items": [
+                    {
+                      "id": "order-1",
+                      "amazon_order_id": "123-1234567-1234567",
+                      "marketplace_id": "market-1",
+                      "status": "unshipped",
+                      "purchased_at": "2026-12-25T10:00:00Z",
+                      "updated_at": "2026-12-25T10:00:00Z",
+                      "total": {
+                        "amount": "29.95",
+                        "currency": "EUR"
+                      },
+                      "line_count": 1,
+                      "issues": []
+                    }
+                  ],
+                  "count": 1,
+                  "limit": 20,
+                  "offset": 0
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/Throttled"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        }
+      }
+    },
+    "/orders/{id}": {
+      "get": {
+        "operationId": "getAmazonFbmOrder",
+        "summary": "Read order lines, movements and nonpersonal tracking status",
+        "description": "Read order lines, movements and nonpersonal tracking status",
+        "tags": [
+          "orders"
+        ],
+        "security": [
+          {
+            "medusaAdminSession": []
+          },
+          {
+            "medusaAdminToken": []
+          }
+        ],
+        "x-required-grants": [
+          "amazon_fbm.read"
+        ],
+        "x-grants-denied-by-default": true,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResourceId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderDetail"
+                },
+                "examples": {
+                  "confirmed_line": {
+                    "summary": "Known SKU and confirmed quantity",
+                    "value": {
+                      "order": {
+                        "id": "order-1",
+                        "amazon_order_id": "123-1234567-1234567",
+                        "marketplace_id": "market-1",
+                        "status": "unshipped",
+                        "purchased_at": "2026-12-25T10:00:00Z",
+                        "updated_at": "2026-12-25T10:00:00Z",
+                        "total": {
+                          "amount": "29.95",
+                          "currency": "EUR"
+                        },
+                        "line_count": 1,
+                        "issues": []
+                      },
+                      "lines": [
+                        {
+                          "id": "line-1",
+                          "amazon_order_item_id": "item-1",
+                          "seller_sku": "SKU-EXACT-1",
+                          "variant_id": "variant-1",
+                          "ordered_units": 2,
+                          "shipped_units": 0,
+                          "confirmed_canceled_units": 0,
+                          "held_units": 0,
+                          "debited_units": 2,
+                          "status": "debited",
+                          "issues": []
+                        }
+                      ],
+                      "tracking": {
+                        "status": "unavailable",
+                        "observed_at": null
+                      },
+                      "movements": [
+                        {
+                          "id": "movement-1",
+                          "line_id": "line-1",
+                          "variant_id": "variant-1",
+                          "warehouse_id": "warehouse-1",
+                          "sequence": 1,
+                          "held_units": 0,
+                          "debited_units": 2,
+                          "released_units": 0,
+                          "reason": "confirmed_unshipped",
+                          "source_revision": "source-1",
+                          "job_id": "job-1",
+                          "created_at": "2026-12-25T10:00:00Z"
+                        }
+                      ],
+                      "issues": []
+                    }
+                  },
+                  "pending_unknown_line": {
+                    "summary": "Pending order retains unknown fields without fabricating a hold",
+                    "value": {
+                      "order": {
+                        "id": "order-1",
+                        "amazon_order_id": "123-1234567-1234567",
+                        "marketplace_id": "market-1",
+                        "status": "pending",
+                        "purchased_at": "2026-12-25T10:00:00Z",
+                        "updated_at": "2026-12-25T10:00:00Z",
+                        "total": {
+                          "amount": "29.95",
+                          "currency": "EUR"
+                        },
+                        "line_count": 1,
+                        "issues": [
+                          {
+                            "code": "pending_line_incomplete",
+                            "message": "SKU and ordered quantity are not yet available; review required without stock effects."
+                          }
+                        ]
+                      },
+                      "lines": [
+                        {
+                          "id": "line-1",
+                          "amazon_order_item_id": "item-1",
+                          "seller_sku": null,
+                          "variant_id": null,
+                          "ordered_units": null,
+                          "shipped_units": 0,
+                          "confirmed_canceled_units": 0,
+                          "held_units": 0,
+                          "debited_units": 0,
+                          "status": "review_required",
+                          "issues": [
+                            {
+                              "code": "pending_line_incomplete",
+                              "message": "SKU and ordered quantity are not yet available; review required without stock effects."
+                            }
+                          ]
+                        }
+                      ],
+                      "tracking": {
+                        "status": "unavailable",
+                        "observed_at": null
+                      },
+                      "movements": [],
+                      "issues": [
+                        {
+                          "code": "pending_line_incomplete",
+                          "message": "SKU and ordered quantity are not yet available; review required without stock effects."
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/Throttled"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        }
+      }
+    },
+    "/orders/{id}/customer": {
+      "get": {
+        "operationId": "getAmazonFbmCustomer",
+        "summary": "Fetch transient personal detail with separate PII authorization",
+        "description": "Authorize read AND pii before any upstream call. Management alone never grants personal data access. Fetch only eligible, authorized Orders v2026-01-01 fields for the permitted purpose. Missing provider access returns availability indicators and does not affect summary reads. Never persist or log personal data.",
+        "tags": [
+          "orders"
+        ],
+        "security": [
+          {
+            "medusaAdminSession": []
+          },
+          {
+            "medusaAdminToken": []
+          }
+        ],
+        "x-required-grants": [
+          "amazon_fbm.read",
+          "amazon_fbm.pii"
+        ],
+        "x-grants-denied-by-default": true,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResourceId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerDetail"
+                },
+                "examples": {
+                  "available": {
+                    "summary": "Synthetic permitted buyer detail with missing billing address",
+                    "value": {
+                      "order_id": "order-1",
+                      "buyer": {
+                        "name": "Synthetic Buyer",
+                        "email": "buyer@example.invalid",
+                        "phone": null
+                      },
+                      "recipient": "Synthetic Recipient",
+                      "delivery_address": {
+                        "name": "Synthetic Recipient",
+                        "line1": "1 Example Street",
+                        "line2": null,
+                        "city": "Example City",
+                        "region": null,
+                        "postal_code": "00000",
+                        "country_code": "ES"
+                      },
+                      "billing_address": null,
+                      "availability": {
+                        "buyer": "available",
+                        "recipient": "available",
+                        "delivery_address": "available",
+                        "billing_address": "not_available"
+                      },
+                      "fetched_at": "2026-12-25T10:00:00Z"
+                    }
+                  },
+                  "unavailable": {
+                    "summary": "Authorized Admin read when Amazon order eligibility does not permit personal data",
+                    "value": {
+                      "order_id": "order-1",
+                      "buyer": null,
+                      "recipient": null,
+                      "delivery_address": null,
+                      "billing_address": null,
+                      "availability": {
+                        "buyer": "not_eligible",
+                        "recipient": "not_eligible",
+                        "delivery_address": "not_eligible",
+                        "billing_address": "not_available"
+                      },
+                      "fetched_at": "2026-12-25T10:00:00Z"
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Never cache personal detail, including unsuccessful responses.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                },
+                "example": "no-store"
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "invalid_input",
+                  "message": "Check the request fields.",
+                  "request_id": "req-1"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Never cache personal detail, including unsuccessful responses.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                },
+                "example": "no-store"
+              }
+            }
+          },
+          "401": {
+            "description": "Medusa Admin authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "unauthenticated",
+                  "message": "Admin authentication is required.",
+                  "request_id": "req-1"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Never cache personal detail, including unsuccessful responses.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                },
+                "example": "no-store"
+              }
+            }
+          },
+          "403": {
+            "description": "Required explicit grant is absent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "forbidden",
+                  "message": "The required grant is missing.",
+                  "request_id": "req-1"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Never cache personal detail, including unsuccessful responses.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                },
+                "example": "no-store"
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown resource within this seller and environment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "not_found",
+                  "message": "The resource was not found.",
+                  "request_id": "req-1"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Never cache personal detail, including unsuccessful responses.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                },
+                "example": "no-store"
+              }
+            }
+          },
+          "409": {
+            "description": "Stale version or review, conflicting idempotency key, or unresolved safety precondition",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "stale_review",
+                  "message": "Refresh the preview.",
+                  "request_id": "req-1"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Never cache personal detail, including unsuccessful responses.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                },
+                "example": "no-store"
+              }
+            }
+          },
+          "429": {
+            "description": "Throttled; respect Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "throttled",
+                  "message": "Retry after the indicated delay.",
+                  "request_id": "req-1"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Delay in seconds before retrying.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "example": 30
+              },
+              "Cache-Control": {
+                "description": "Never cache personal detail, including unsuccessful responses.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                },
+                "example": "no-store"
+              }
+            }
+          },
+          "503": {
+            "description": "Upstream unavailable; no provider payload is exposed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "upstream_unavailable",
+                  "message": "The service is temporarily unavailable.",
+                  "request_id": "req-1"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Delay in seconds before retrying.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "example": 30
+              },
+              "Cache-Control": {
+                "description": "Never cache personal detail, including unsuccessful responses.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                },
+                "example": "no-store"
+              }
+            }
+          }
+        },
+        "x-audit-fields": [
+          "actor",
+          "time",
+          "order_id",
+          "outcome"
+        ],
+        "x-authorize-before-upstream": true,
+        "x-personal-data-storage": "forbidden",
+        "x-response-headers": {
+          "Cache-Control": "no-store",
+          "applies_to": "all_statuses"
+        }
+      }
+    },
+    "/products": {
+      "get": {
+        "operationId": "listAmazonFbmProducts",
+        "summary": "List existing offers, exact SKU matches and safe stock targets",
+        "description": "List existing offers, exact SKU matches and safe stock targets",
+        "tags": [
+          "products"
+        ],
+        "security": [
+          {
+            "medusaAdminSession": []
+          },
+          {
+            "medusaAdminToken": []
+          }
+        ],
+        "x-required-grants": [
+          "amazon_fbm.read"
+        ],
+        "x-grants-denied-by-default": true,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Marketplace"
+          },
+          {
+            "$ref": "#/components/parameters/Sku"
+          },
+          {
+            "name": "match_status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "matched",
+                "missing",
+                "ambiguous",
+                "changed"
+              ]
+            },
+            "example": "matched",
+            "description": "Exact match state."
+          },
+          {
+            "name": "sync_status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "never_synced",
+                "pending",
+                "processing",
+                "verified",
+                "blocked",
+                "failed"
+              ]
+            },
+            "example": "verified",
+            "description": "Publication state; accepted patches are not yet verified."
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Offset"
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "seller_sku",
+                "-seller_sku",
+                "id"
+              ]
+            },
+            "example": "seller_sku",
+            "description": "Allowlisted primary ordering; the local ID ascending is always appended as a stable tie-break."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductsPage"
+                },
+                "example": {
+                  "items": [
+                    {
+                      "id": "offer-1",
+                      "marketplace_id": "market-1",
+                      "seller_sku": "SKU-EXACT-1",
+                      "variant_id": "variant-1",
+                      "asin": "B000000001",
+                      "price": {
+                        "amount": "29.95",
+                        "currency": "EUR"
+                      },
+                      "match_status": "matched",
+                      "sync_status": "verified",
+                      "observed_quantity": 8,
+                      "target_quantity": 8,
+                      "observed_at": "2026-12-25T10:00:00Z",
+                      "buffer_override": null,
+                      "effective_buffer": 2,
+                      "blocks": [],
+                      "buffer_version": 1
+                    },
+                    {
+                      "id": "offer-2",
+                      "marketplace_id": "market-1",
+                      "seller_sku": "SKU-UNMATCHED-2",
+                      "variant_id": null,
+                      "asin": null,
+                      "price": null,
+                      "match_status": "missing",
+                      "sync_status": "blocked",
+                      "observed_quantity": null,
+                      "target_quantity": null,
+                      "observed_at": null,
+                      "buffer_override": null,
+                      "effective_buffer": 2,
+                      "blocks": [
+                        {
+                          "code": "mapping_missing",
+                          "message": "No uniquely matched variant; buffer edits are unavailable."
+                        }
+                      ],
+                      "buffer_version": null
+                    }
+                  ],
+                  "count": 2,
+                  "limit": 20,
+                  "offset": 0
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/Throttled"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        }
+      }
+    },
+    "/variants/{id}/buffer": {
+      "patch": {
+        "operationId": "updateAmazonFbmBuffer",
+        "summary": "Set a shared per-variant safety buffer or inherit the global default",
+        "description": "A nonnegative integer sets the single override shared across marketplaces; null inherits the global buffer. Stale versions return 409. Recompute target availability through normal safety guards; this cannot bypass blocks.",
+        "tags": [
+          "variants"
+        ],
+        "security": [
+          {
+            "medusaAdminSession": []
+          },
+          {
+            "medusaAdminToken": []
+          }
+        ],
+        "x-required-grants": [
+          "amazon_fbm.manage"
+        ],
+        "x-grants-denied-by-default": true,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResourceId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BufferResult"
+                },
+                "example": {
+                  "variant_id": "variant-1",
+                  "buffer_override": null,
+                  "effective_buffer": 2,
+                  "version": 2
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/Throttled"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BufferPatch"
+              },
+              "example": {
+                "buffer": null,
+                "expected_version": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "/incidents": {
+      "get": {
+        "operationId": "listAmazonFbmIncidents",
+        "summary": "List incidents and affected outstanding order lines",
+        "description": "List incidents and affected outstanding order lines",
+        "tags": [
+          "incidents"
+        ],
+        "security": [
+          {
+            "medusaAdminSession": []
+          },
+          {
+            "medusaAdminToken": []
+          }
+        ],
+        "x-required-grants": [
+          "amazon_fbm.read"
+        ],
+        "x-grants-denied-by-default": true,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Marketplace"
+          },
+          {
+            "$ref": "#/components/parameters/Sku"
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "oversale",
+                "mapping",
+                "integrity",
+                "allocation",
+                "publication"
+              ]
+            },
+            "example": "oversale",
+            "description": "Incident type."
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "open",
+                "reviewing",
+                "resolved"
+              ]
+            },
+            "example": "open",
+            "description": "Incident status."
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Offset"
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "-created_at",
+                "created_at",
+                "id"
+              ]
+            },
+            "example": "-created_at",
+            "description": "Allowlisted primary ordering; the local ID ascending is always appended as a stable tie-break."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IncidentsPage"
+                },
+                "example": {
+                  "items": [
+                    {
+                      "id": "incident-1",
+                      "type": "oversale",
+                      "status": "open",
+                      "variant_id": "variant-1",
+                      "seller_sku": "SKU-EXACT-1",
+                      "marketplace_id": "market-1",
+                      "shortage_units": 2,
+                      "affected_lines": [
+                        {
+                          "order_id": "order-1",
+                          "line_id": "line-1",
+                          "outstanding_units": 2,
+                          "shortage_units": 2
+                        }
+                      ],
+                      "created_at": "2026-12-25T10:00:00Z",
+                      "version": 1,
+                      "resolved_at": null,
+                      "resolved_by": null,
+                      "resolution_reason": null
+                    }
+                  ],
+                  "count": 1,
+                  "limit": 20,
+                  "offset": 0
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/Throttled"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        }
+      }
+    },
+    "/incidents/{id}/resolve": {
+      "post": {
+        "operationId": "resolveAmazonFbmIncident",
+        "summary": "Queue an audited incident resolution or accounting review",
+        "description": "Always asynchronous. The durable worker applies the applicable line decisions and audited resolution through normal stock guards; no automatic restock, cancellation or safety bypass. Invalid line decisions and stale versions conflict.",
+        "tags": [
+          "incidents"
+        ],
+        "security": [
+          {
+            "medusaAdminSession": []
+          },
+          {
+            "medusaAdminToken": []
+          }
+        ],
+        "x-required-grants": [
+          "amazon_fbm.manage"
+        ],
+        "x-grants-denied-by-default": true,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResourceId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted durable job. Identical idempotent retries return the same job ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                },
+                "example": {
+                  "id": "job-1",
+                  "status": "pending"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/Throttled"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IncidentResolution"
+              },
+              "example": {
+                "reason": "Reviewed the shortage and outstanding effects.",
+                "expected_version": 1,
+                "line_decisions": [
+                  {
+                    "line_id": "line-1",
+                    "already_accounted_units": 2,
+                    "reason": "Previously recorded stock adjustment verified."
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "x-idempotency": {
+          "scope": [
+            "actor",
+            "seller",
+            "environment",
+            "command"
+          ],
+          "identical_retry": "same_job",
+          "conflicting_payload": 409
+        }
+      }
+    },
+    "/jobs": {
+      "get": {
+        "operationId": "listAmazonFbmJobs",
+        "summary": "List sanitized durable jobs and partial progress",
+        "description": "List sanitized durable jobs and partial progress",
+        "tags": [
+          "jobs"
+        ],
+        "security": [
+          {
+            "medusaAdminSession": []
+          },
+          {
+            "medusaAdminToken": []
+          }
+        ],
+        "x-required-grants": [
+          "amazon_fbm.read"
+        ],
+        "x-grants-denied-by-default": true,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Marketplace"
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/JobKind"
+            },
+            "example": "orders",
+            "description": "Worker kind."
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/JobStatus"
+            },
+            "example": "partially_completed",
+            "description": "Job state."
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Offset"
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "-created_at",
+                "created_at",
+                "id"
+              ]
+            },
+            "example": "-created_at",
+            "description": "Allowlisted primary ordering; the local ID ascending is always appended as a stable tie-break."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobsPage"
+                },
+                "example": {
+                  "items": [
+                    {
+                      "id": "job-1",
+                      "kind": "orders",
+                      "status": "partially_completed",
+                      "marketplace_id": "market-1",
+                      "progress": {
+                        "processed": 3,
+                        "succeeded": 2,
+                        "failed": 1,
+                        "total": 3
+                      },
+                      "attempts": 1,
+                      "next_retry_at": null,
+                      "created_at": "2026-12-25T10:00:00Z",
+                      "updated_at": "2026-12-25T10:00:00Z",
+                      "issues": [
+                        {
+                          "code": "mapping_missing",
+                          "message": "One line needs mapping review."
+                        }
+                      ],
+                      "snapshot": null
+                    }
+                  ],
+                  "count": 1,
+                  "limit": 20,
+                  "offset": 0
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/Throttled"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createAmazonFbmJob",
+        "summary": "Queue order intake, offer lookup, stock publication or reconciliation",
+        "description": "Uses the same durable workers and guards as scheduled work. Offer lookup is on demand, not scheduled catalog refresh. Stock work cannot bypass increase guards. Commands never accept a destination, credentials, personal fields or simulation controls.",
+        "tags": [
+          "jobs"
+        ],
+        "security": [
+          {
+            "medusaAdminSession": []
+          },
+          {
+            "medusaAdminToken": []
+          }
+        ],
+        "x-required-grants": [
+          "amazon_fbm.manage"
+        ],
+        "x-grants-denied-by-default": true,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted durable job. Identical idempotent retries return the same job ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                },
+                "example": {
+                  "id": "job-1",
+                  "status": "pending"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/Throttled"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JobRequest"
+              },
+              "example": {
+                "kind": "orders",
+                "marketplace_id": "market-1"
+              }
+            }
+          }
+        },
+        "x-idempotency": {
+          "scope": [
+            "actor",
+            "seller",
+            "environment",
+            "command"
+          ],
+          "identical_retry": "same_job",
+          "conflicting_payload": 409
+        }
+      }
+    },
+    "/jobs/{id}": {
+      "get": {
+        "operationId": "getAmazonFbmJob",
+        "summary": "Read sanitized progress, attempts and synchronization issues",
+        "description": "Read sanitized progress, attempts and synchronization issues",
+        "tags": [
+          "jobs"
+        ],
+        "security": [
+          {
+            "medusaAdminSession": []
+          },
+          {
+            "medusaAdminToken": []
+          }
+        ],
+        "x-required-grants": [
+          "amazon_fbm.read"
+        ],
+        "x-grants-denied-by-default": true,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResourceId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                },
+                "examples": {
+                  "partial_order_sync": {
+                    "summary": "A failed line does not block unrelated progress",
+                    "value": {
+                      "id": "job-1",
+                      "kind": "orders",
+                      "status": "partially_completed",
+                      "marketplace_id": "market-1",
+                      "progress": {
+                        "processed": 3,
+                        "succeeded": 2,
+                        "failed": 1,
+                        "total": 3
+                      },
+                      "attempts": 1,
+                      "next_retry_at": null,
+                      "created_at": "2026-12-25T10:00:00Z",
+                      "updated_at": "2026-12-25T10:00:00Z",
+                      "issues": [
+                        {
+                          "code": "mapping_missing",
+                          "message": "One line needs mapping review."
+                        }
+                      ],
+                      "snapshot": null
+                    }
+                  },
+                  "activation_review": {
+                    "summary": "Completed preview exposes the exact outstanding lines to review",
+                    "value": {
+                      "id": "job-1",
+                      "kind": "activation_preview",
+                      "status": "completed",
+                      "marketplace_id": "market-1",
+                      "progress": {
+                        "processed": 1,
+                        "succeeded": 1,
+                        "failed": 0,
+                        "total": 1
+                      },
+                      "attempts": 1,
+                      "next_retry_at": null,
+                      "created_at": "2026-12-25T10:00:00Z",
+                      "updated_at": "2026-12-25T10:00:00Z",
+                      "issues": [],
+                      "snapshot": {
+                        "id": "snapshot-1",
+                        "version": 1,
+                        "expires_at": "2026-12-25T10:15:00Z",
+                        "cutoff": "2026-11-25T00:00:00Z",
+                        "marketplace_ids": [
+                          "market-1"
+                        ],
+                        "lines": [
+                          {
+                            "order_id": "order-1",
+                            "line_id": "line-1",
+                            "seller_sku": "SKU-EXACT-1",
+                            "outstanding_units": 2,
+                            "already_accounted_units": 0,
+                            "proposed_effect": "debit",
+                            "issues": []
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/Throttled"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        }
+      }
+    },
+    "/jobs/{id}/retry": {
+      "post": {
+        "operationId": "retryAmazonFbmJob",
+        "summary": "Retry a failed durable job without replaying committed stock effects",
+        "description": "Only failed or partially completed jobs with retryable work are eligible. Resume checkpoints and retry the failed work, not committed sale effects. Ineligible state returns 409. No request body.",
+        "tags": [
+          "jobs"
+        ],
+        "security": [
+          {
+            "medusaAdminSession": []
+          },
+          {
+            "medusaAdminToken": []
+          }
+        ],
+        "x-required-grants": [
+          "amazon_fbm.manage"
+        ],
+        "x-grants-denied-by-default": true,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResourceId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted durable job. Identical idempotent retries return the same job ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                },
+                "example": {
+                  "id": "job-1",
+                  "status": "pending"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/Throttled"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        },
+        "x-request-body-forbidden": true,
+        "x-idempotency": {
+          "scope": [
+            "actor",
+            "seller",
+            "environment",
+            "command"
+          ],
+          "identical_retry": "same_job",
+          "conflicting_payload": 409
+        }
+      }
+    },
+    "/settings": {
+      "get": {
+        "operationId": "getAmazonFbmSettings",
+        "summary": "Read sanitized operational settings",
+        "description": "Read sanitized operational settings",
+        "tags": [
+          "settings"
+        ],
+        "security": [
+          {
+            "medusaAdminSession": []
+          },
+          {
+            "medusaAdminToken": []
+          }
+        ],
+        "x-required-grants": [
+          "amazon_fbm.manage"
+        ],
+        "x-grants-denied-by-default": true,
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Settings"
+                },
+                "example": {
+                  "version": 1,
+                  "marketplace_ids": [
+                    "market-1"
+                  ],
+                  "warehouse_id": "warehouse-1",
+                  "order_poll_seconds": 300,
+                  "reconciliation_seconds": 1800,
+                  "automation_enabled": false,
+                  "default_buffer": 0,
+                  "mode": "dry_run",
+                  "activation_revision": 0,
+                  "history_cutoff": "2026-11-25T00:00:00Z"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/Throttled"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateAmazonFbmSettings",
+        "summary": "Update versioned settings without directly enabling live mode",
+        "description": "Never exposes or accepts credentials, seller identity, endpoint or environment. Live mode can only be entered by activation confirmation. Returning to dry_run stops new writes; already submitted requests still need verification.",
+        "tags": [
+          "settings"
+        ],
+        "security": [
+          {
+            "medusaAdminSession": []
+          },
+          {
+            "medusaAdminToken": []
+          }
+        ],
+        "x-required-grants": [
+          "amazon_fbm.manage"
+        ],
+        "x-grants-denied-by-default": true,
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Settings"
+                },
+                "example": {
+                  "version": 2,
+                  "marketplace_ids": [
+                    "market-1"
+                  ],
+                  "warehouse_id": "warehouse-1",
+                  "order_poll_seconds": 300,
+                  "reconciliation_seconds": 1800,
+                  "automation_enabled": false,
+                  "default_buffer": 2,
+                  "mode": "dry_run",
+                  "activation_revision": 0,
+                  "history_cutoff": "2026-11-25T00:00:00Z"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/Throttled"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsPatch"
+              },
+              "example": {
+                "expected_version": 1,
+                "default_buffer": 2
+              }
+            }
+          }
+        }
+      }
+    },
+    "/connection/check": {
+      "post": {
+        "operationId": "checkAmazonFbmConnection",
+        "summary": "Check configured connection and host safety capabilities",
+        "description": "Uses backend startup configuration only. No credentials, destination or request body. Reports capability status without enabling live writes.",
+        "tags": [
+          "connection"
+        ],
+        "security": [
+          {
+            "medusaAdminSession": []
+          },
+          {
+            "medusaAdminToken": []
+          }
+        ],
+        "x-required-grants": [
+          "amazon_fbm.manage"
+        ],
+        "x-grants-denied-by-default": true,
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionStatus"
+                },
+                "example": {
+                  "status": "degraded",
+                  "checked_at": "2026-12-25T10:00:00Z",
+                  "capabilities": {
+                    "order_reads": true,
+                    "offer_reads": true,
+                    "availability_writes": true,
+                    "personal_detail": false,
+                    "checkout_inventory": true,
+                    "shared_marketplace_stock_verified": false
+                  },
+                  "issues": [
+                    {
+                      "code": "marketplace_stock_unverified",
+                      "message": "Verify the shared remote stock pool before enabling multiple markets."
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/Throttled"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        },
+        "x-request-body-forbidden": true
+      }
+    },
+    "/activation/preview": {
+      "post": {
+        "operationId": "previewAmazonFbmActivation",
+        "summary": "Queue a refreshed, versioned activation review snapshot",
+        "description": "Read both sides and identify open orders and manually accounted sales. Does not mutate inventory, applied movements or live cursors. The completed review job exposes snapshot ID, version and expiry. Never execute simulation records.",
+        "tags": [
+          "activation"
+        ],
+        "security": [
+          {
+            "medusaAdminSession": []
+          },
+          {
+            "medusaAdminToken": []
+          }
+        ],
+        "x-required-grants": [
+          "amazon_fbm.manage"
+        ],
+        "x-grants-denied-by-default": true,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted durable job. Identical idempotent retries return the same job ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                },
+                "example": {
+                  "id": "job-1",
+                  "status": "pending"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/Throttled"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActivationPreview"
+              },
+              "example": {
+                "cutoff": "2026-11-25T00:00:00Z",
+                "marketplace_ids": [
+                  "market-1"
+                ]
+              }
+            }
+          }
+        },
+        "x-idempotency": {
+          "scope": [
+            "actor",
+            "seller",
+            "environment",
+            "command"
+          ],
+          "identical_retry": "same_job",
+          "conflicting_payload": 409
+        }
+      }
+    },
+    "/activation/confirm": {
+      "post": {
+        "operationId": "confirmAmazonFbmActivation",
+        "summary": "Queue activation against the reviewed snapshot and explicit line decisions",
+        "description": "Reject stale or expired snapshots, unresolved capabilities and incomplete line decisions with 409. Refresh and revalidate the baseline before entering live mode; recheck mode and generation immediately before side effects. Confirmation never replays simulation records or debits closed history.",
+        "tags": [
+          "activation"
+        ],
+        "security": [
+          {
+            "medusaAdminSession": []
+          },
+          {
+            "medusaAdminToken": []
+          }
+        ],
+        "x-required-grants": [
+          "amazon_fbm.manage"
+        ],
+        "x-grants-denied-by-default": true,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted durable job. Identical idempotent retries return the same job ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                },
+                "example": {
+                  "id": "job-1",
+                  "status": "pending"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/Throttled"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActivationConfirm"
+              },
+              "example": {
+                "snapshot_id": "snapshot-1",
+                "expected_version": 1,
+                "line_decisions": [
+                  {
+                    "line_id": "line-1",
+                    "already_accounted_units": 2,
+                    "reason": "Previously recorded stock adjustment verified."
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "x-idempotency": {
+          "scope": [
+            "actor",
+            "seller",
+            "environment",
+            "command"
+          ],
+          "identical_retry": "same_job",
+          "conflicting_payload": 409
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "medusaAdminSession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "connect.sid",
+        "description": "Authenticated Medusa Admin session. Cookie-authenticated writes must also honor the host CSRF policy."
+      },
+      "medusaAdminToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Authenticated Medusa Admin bearer token; grants are checked separately server-side."
+      }
+    },
+    "parameters": {
+      "ResourceId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "Plugin-local resource ID, not an Amazon order ID.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "example": "order-1"
+      },
+      "Marketplace": {
+        "name": "marketplace_id",
+        "in": "query",
+        "description": "Enabled marketplace ID. Omission selects all enabled marketplaces.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "example": "market-1"
+      },
+      "From": {
+        "name": "from",
+        "in": "query",
+        "description": "Inclusive UTC timestamp; must not be after to.",
+        "schema": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+          "description": "ISO 8601 UTC timestamp; offsets other than Z are not accepted."
+        },
+        "example": "2026-11-25T00:00:00Z"
+      },
+      "To": {
+        "name": "to",
+        "in": "query",
+        "description": "Exclusive UTC timestamp; must not be before from.",
+        "schema": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+          "description": "ISO 8601 UTC timestamp; offsets other than Z are not accepted."
+        },
+        "example": "2026-12-25T10:00:00Z"
+      },
+      "Sku": {
+        "name": "sku",
+        "in": "query",
+        "description": "Exact seller SKU; no case folding, aliasing or normalization.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "example": "SKU-EXACT-1"
+      },
+      "Limit": {
+        "name": "limit",
+        "in": "query",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 20
+        },
+        "example": 20
+      },
+      "Offset": {
+        "name": "offset",
+        "in": "query",
+        "schema": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "example": 0
+      },
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": true,
+        "description": "Scoped to authenticated actor, seller, environment and command. Identical request retries return the same job; different payloads under the same key return 409. Never use a buyer identifier.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "^[A-Za-z0-9._:-]+$"
+        },
+        "example": "admin-orders-20261225-1"
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "message",
+          "request_id"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "request_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        }
+      },
+      "Money": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "amount",
+          "currency"
+        ],
+        "properties": {
+          "amount": {
+            "type": "string",
+            "pattern": "^\\d+(?:\\.\\d+)?$",
+            "description": "Decimal amount, never binary floating point."
+          },
+          "currency": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$"
+          }
+        }
+      },
+      "OrderStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "unshipped",
+          "partially_shipped",
+          "shipped",
+          "canceled",
+          "unknown"
+        ]
+      },
+      "JobStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "running",
+          "completed",
+          "partially_completed",
+          "failed"
+        ]
+      },
+      "JobKind": {
+        "type": "string",
+        "enum": [
+          "orders",
+          "offers",
+          "stock",
+          "reconciliation",
+          "incident_review",
+          "activation_preview",
+          "activation_confirm"
+        ]
+      },
+      "Issue": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 500
+          }
+        }
+      },
+      "PollHealth": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "marketplace_id",
+          "last_success_at",
+          "status"
+        ],
+        "properties": {
+          "marketplace_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "last_success_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+            "description": "ISO 8601 UTC timestamp; offsets other than Z are not accepted.",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "healthy",
+              "stale",
+              "failed",
+              "never_run"
+            ]
+          }
+        }
+      },
+      "Overview": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "orders_count",
+          "open_incidents_count",
+          "blocked_variants_count",
+          "pending_jobs_count",
+          "polls",
+          "sync_health",
+          "generated_at"
+        ],
+        "properties": {
+          "orders_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "open_incidents_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "blocked_variants_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "pending_jobs_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "polls": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PollHealth"
+            }
+          },
+          "sync_health": {
+            "type": "string",
+            "enum": [
+              "healthy",
+              "degraded",
+              "blocked"
+            ]
+          },
+          "generated_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+            "description": "ISO 8601 UTC timestamp; offsets other than Z are not accepted."
+          }
+        }
+      },
+      "OrderSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "amazon_order_id",
+          "marketplace_id",
+          "status",
+          "purchased_at",
+          "updated_at",
+          "total",
+          "line_count",
+          "issues"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "amazon_order_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "marketplace_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus"
+          },
+          "purchased_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+            "description": "ISO 8601 UTC timestamp; offsets other than Z are not accepted."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+            "description": "ISO 8601 UTC timestamp; offsets other than Z are not accepted."
+          },
+          "total": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "line_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Issue"
+            }
+          }
+        }
+      },
+      "OrderLine": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "amazon_order_item_id",
+          "seller_sku",
+          "variant_id",
+          "ordered_units",
+          "shipped_units",
+          "confirmed_canceled_units",
+          "held_units",
+          "debited_units",
+          "status",
+          "issues"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "amazon_order_item_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "seller_sku": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "nullable": true,
+            "description": "Exact seller SKU when supplied by Amazon; null for an incomplete pending line. Unknown identity requires review and must not invent a stock mapping."
+          },
+          "variant_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "nullable": true
+          },
+          "ordered_units": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true,
+            "description": "Known ordered quantity, or null when a pending observation omits it. Unknown quantity requires review; never invent a hold or debit."
+          },
+          "shipped_units": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "confirmed_canceled_units": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "held_units": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "debited_units": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "informational",
+              "pending",
+              "held",
+              "debited",
+              "released",
+              "quarantined",
+              "review_required"
+            ]
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Issue"
+            }
+          }
+        }
+      },
+      "TrackingStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status",
+          "observed_at"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "unavailable",
+              "pending",
+              "in_transit",
+              "delivered",
+              "unknown"
+            ]
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+            "description": "ISO 8601 UTC timestamp; offsets other than Z are not accepted.",
+            "nullable": true
+          }
+        }
+      },
+      "Movement": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "line_id",
+          "variant_id",
+          "warehouse_id",
+          "sequence",
+          "held_units",
+          "debited_units",
+          "released_units",
+          "reason",
+          "source_revision",
+          "job_id",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "line_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "variant_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "warehouse_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "sequence": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "held_units": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "debited_units": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "released_units": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "source_revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "job_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+            "description": "ISO 8601 UTC timestamp; offsets other than Z are not accepted."
+          }
+        }
+      },
+      "OrderDetail": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "order",
+          "lines",
+          "tracking",
+          "movements",
+          "issues"
+        ],
+        "properties": {
+          "order": {
+            "$ref": "#/components/schemas/OrderSummary"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrderLine"
+            }
+          },
+          "tracking": {
+            "$ref": "#/components/schemas/TrackingStatus"
+          },
+          "movements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Movement"
+            }
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Issue"
+            }
+          }
+        }
+      },
+      "Address": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "line1",
+          "line2",
+          "city",
+          "region",
+          "postal_code",
+          "country_code"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 255,
+            "nullable": true
+          },
+          "line1": {
+            "type": "string",
+            "maxLength": 255,
+            "nullable": true
+          },
+          "line2": {
+            "type": "string",
+            "maxLength": 255,
+            "nullable": true
+          },
+          "city": {
+            "type": "string",
+            "maxLength": 255,
+            "nullable": true
+          },
+          "region": {
+            "type": "string",
+            "maxLength": 255,
+            "nullable": true
+          },
+          "postal_code": {
+            "type": "string",
+            "maxLength": 40,
+            "nullable": true
+          },
+          "country_code": {
+            "type": "string",
+            "pattern": "^[A-Z]{2}$",
+            "nullable": true
+          }
+        }
+      },
+      "Buyer": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "email",
+          "phone"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 255,
+            "nullable": true
+          },
+          "email": {
+            "type": "string",
+            "maxLength": 320,
+            "nullable": true
+          },
+          "phone": {
+            "type": "string",
+            "maxLength": 50,
+            "nullable": true
+          }
+        }
+      },
+      "CustomerAvailability": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "buyer",
+          "recipient",
+          "delivery_address",
+          "billing_address"
+        ],
+        "properties": {
+          "buyer": {
+            "type": "string",
+            "enum": [
+              "available",
+              "not_available",
+              "not_authorized",
+              "not_eligible"
+            ]
+          },
+          "recipient": {
+            "type": "string",
+            "enum": [
+              "available",
+              "not_available",
+              "not_authorized",
+              "not_eligible"
+            ]
+          },
+          "delivery_address": {
+            "type": "string",
+            "enum": [
+              "available",
+              "not_available",
+              "not_authorized",
+              "not_eligible"
+            ]
+          },
+          "billing_address": {
+            "type": "string",
+            "enum": [
+              "not_available"
+            ]
+          }
+        }
+      },
+      "CustomerDetail": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "order_id",
+          "buyer",
+          "recipient",
+          "delivery_address",
+          "billing_address",
+          "availability",
+          "fetched_at"
+        ],
+        "properties": {
+          "order_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "buyer": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "email",
+              "phone"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "maxLength": 255,
+                "nullable": true
+              },
+              "email": {
+                "type": "string",
+                "maxLength": 320,
+                "nullable": true
+              },
+              "phone": {
+                "type": "string",
+                "maxLength": 50,
+                "nullable": true
+              }
+            },
+            "nullable": true
+          },
+          "recipient": {
+            "type": "string",
+            "maxLength": 255,
+            "nullable": true
+          },
+          "delivery_address": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string",
+                "nullable": true
+              },
+              "line1": {
+                "type": "string",
+                "nullable": true
+              },
+              "line2": {
+                "type": "string",
+                "nullable": true
+              },
+              "city": {
+                "type": "string",
+                "nullable": true
+              },
+              "region": {
+                "type": "string",
+                "nullable": true
+              },
+              "postal_code": {
+                "type": "string",
+                "nullable": true
+              },
+              "country_code": {
+                "type": "string",
+                "pattern": "^[A-Z]{2}$",
+                "nullable": true
+              }
+            },
+            "nullable": true
+          },
+          "billing_address": {
+            "type": "object",
+            "nullable": true,
+            "enum": [
+              null
+            ],
+            "description": "Always null. No separate billing address is available; never infer it from delivery. UI fallback: No disponible.",
+            "additionalProperties": false
+          },
+          "availability": {
+            "$ref": "#/components/schemas/CustomerAvailability"
+          },
+          "fetched_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+            "description": "ISO 8601 UTC timestamp; offsets other than Z are not accepted."
+          }
+        }
+      },
+      "Offer": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "marketplace_id",
+          "seller_sku",
+          "variant_id",
+          "asin",
+          "price",
+          "match_status",
+          "sync_status",
+          "observed_quantity",
+          "target_quantity",
+          "observed_at",
+          "buffer_version",
+          "buffer_override",
+          "effective_buffer",
+          "blocks"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "marketplace_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "seller_sku": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "variant_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "nullable": true
+          },
+          "asin": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "nullable": true
+          },
+          "price": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "amount",
+              "currency"
+            ],
+            "properties": {
+              "amount": {
+                "type": "string",
+                "pattern": "^\\d+(?:\\.\\d+)?$"
+              },
+              "currency": {
+                "type": "string",
+                "pattern": "^[A-Z]{3}$"
+              }
+            },
+            "nullable": true
+          },
+          "match_status": {
+            "type": "string",
+            "enum": [
+              "matched",
+              "missing",
+              "ambiguous",
+              "changed"
+            ]
+          },
+          "sync_status": {
+            "type": "string",
+            "enum": [
+              "never_synced",
+              "pending",
+              "processing",
+              "verified",
+              "blocked",
+              "failed"
+            ]
+          },
+          "observed_quantity": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true
+          },
+          "target_quantity": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+            "description": "ISO 8601 UTC timestamp; offsets other than Z are not accepted.",
+            "nullable": true
+          },
+          "buffer_override": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true
+          },
+          "effective_buffer": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "blocks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Issue"
+            }
+          },
+          "buffer_version": {
+            "type": "integer",
+            "minimum": 1,
+            "nullable": true,
+            "description": "Current shared variant buffer version. Use as BufferPatch.expected_version. Null when the offer has no uniquely matched variant; do not offer buffer edits until matching is resolved."
+          }
+        }
+      },
+      "BufferPatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "buffer",
+          "expected_version"
+        ],
+        "properties": {
+          "buffer": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Optimistic concurrency version; stale versions return 409."
+          }
+        }
+      },
+      "BufferResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "variant_id",
+          "buffer_override",
+          "effective_buffer",
+          "version"
+        ],
+        "properties": {
+          "variant_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "buffer_override": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true
+          },
+          "effective_buffer": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Optimistic concurrency version; stale versions return 409."
+          }
+        }
+      },
+      "AffectedLine": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "order_id",
+          "line_id",
+          "outstanding_units",
+          "shortage_units"
+        ],
+        "properties": {
+          "order_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "line_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "outstanding_units": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "shortage_units": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "Incident": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "type",
+          "status",
+          "variant_id",
+          "seller_sku",
+          "marketplace_id",
+          "shortage_units",
+          "affected_lines",
+          "created_at",
+          "version",
+          "resolved_at",
+          "resolved_by",
+          "resolution_reason"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "oversale",
+              "mapping",
+              "integrity",
+              "allocation",
+              "publication"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "open",
+              "reviewing",
+              "resolved"
+            ]
+          },
+          "variant_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "nullable": true
+          },
+          "seller_sku": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "nullable": true
+          },
+          "marketplace_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "shortage_units": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "affected_lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AffectedLine"
+            }
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+            "description": "ISO 8601 UTC timestamp; offsets other than Z are not accepted."
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Optimistic concurrency version; stale versions return 409."
+          },
+          "resolved_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+            "description": "ISO 8601 UTC timestamp; offsets other than Z are not accepted.",
+            "nullable": true
+          },
+          "resolved_by": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "nullable": true
+          },
+          "resolution_reason": {
+            "type": "string",
+            "maxLength": 1000,
+            "nullable": true
+          }
+        }
+      },
+      "LineDecision": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "line_id",
+          "already_accounted_units",
+          "reason"
+        ],
+        "properties": {
+          "line_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "already_accounted_units": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          }
+        }
+      },
+      "IncidentResolution": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "reason",
+          "expected_version",
+          "line_decisions"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Optimistic concurrency version; stale versions return 409."
+          },
+          "line_decisions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LineDecision"
+            },
+            "description": "Required entries for affected outstanding lines when the incident needs accounting review; the server rejects missing, duplicate or out-of-scope lines."
+          }
+        }
+      },
+      "JobAccepted": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus"
+          }
+        }
+      },
+      "Job": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "marketplace_id",
+          "progress",
+          "attempts",
+          "next_retry_at",
+          "created_at",
+          "updated_at",
+          "issues",
+          "snapshot"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "kind": {
+            "$ref": "#/components/schemas/JobKind"
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus"
+          },
+          "marketplace_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "nullable": true
+          },
+          "progress": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "processed",
+              "succeeded",
+              "failed",
+              "total"
+            ],
+            "properties": {
+              "processed": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "succeeded": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "failed": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "total": {
+                "type": "integer",
+                "minimum": 0,
+                "nullable": true
+              }
+            }
+          },
+          "attempts": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "next_retry_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+            "description": "ISO 8601 UTC timestamp; offsets other than Z are not accepted.",
+            "nullable": true
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+            "description": "ISO 8601 UTC timestamp; offsets other than Z are not accepted."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+            "description": "ISO 8601 UTC timestamp; offsets other than Z are not accepted."
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Issue"
+            }
+          },
+          "snapshot": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "version",
+              "expires_at",
+              "cutoff",
+              "marketplace_ids",
+              "lines"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Optimistic concurrency version; stale versions return 409."
+              },
+              "expires_at": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+                "description": "ISO 8601 UTC timestamp; offsets other than Z are not accepted."
+              },
+              "cutoff": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+                "description": "ISO 8601 UTC timestamp; offsets other than Z are not accepted."
+              },
+              "marketplace_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                },
+                "minItems": 1,
+                "uniqueItems": true
+              },
+              "lines": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ActivationReviewLine"
+                },
+                "description": "All eligible outstanding lines that must be explicitly reviewed. Already accounted units reflect review state, never an executed simulation."
+              }
+            },
+            "description": "Only activation preview jobs expose a completed review snapshot.",
+            "nullable": true
+          }
+        }
+      },
+      "JobRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "marketplace_id"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "orders",
+              "offers",
+              "stock",
+              "reconciliation"
+            ]
+          },
+          "marketplace_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "variant_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            },
+            "minItems": 1,
+            "maxItems": 100,
+            "uniqueItems": true
+          }
+        }
+      },
+      "Settings": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version",
+          "marketplace_ids",
+          "warehouse_id",
+          "order_poll_seconds",
+          "reconciliation_seconds",
+          "automation_enabled",
+          "default_buffer",
+          "mode",
+          "activation_revision",
+          "history_cutoff"
+        ],
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Optimistic concurrency version; stale versions return 409."
+          },
+          "marketplace_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          },
+          "warehouse_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "order_poll_seconds": {
+            "type": "integer",
+            "minimum": 60
+          },
+          "reconciliation_seconds": {
+            "type": "integer",
+            "minimum": 60
+          },
+          "automation_enabled": {
+            "type": "boolean"
+          },
+          "default_buffer": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "dry_run",
+              "live"
+            ]
+          },
+          "activation_revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "history_cutoff": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+            "description": "ISO 8601 UTC timestamp; offsets other than Z are not accepted."
+          }
+        }
+      },
+      "SettingsPatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "expected_version"
+        ],
+        "properties": {
+          "expected_version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Optimistic concurrency version; stale versions return 409."
+          },
+          "marketplace_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          },
+          "warehouse_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "order_poll_seconds": {
+            "type": "integer",
+            "minimum": 60
+          },
+          "reconciliation_seconds": {
+            "type": "integer",
+            "minimum": 60
+          },
+          "automation_enabled": {
+            "type": "boolean"
+          },
+          "default_buffer": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "dry_run"
+            ]
+          },
+          "history_cutoff": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+            "description": "ISO 8601 UTC timestamp; offsets other than Z are not accepted."
+          }
+        },
+        "minProperties": 2,
+        "description": "Operational patch. Live mode is forbidden here: activation requires a versioned preview and confirmation. Changing stock source or enabled markets requires capability revalidation."
+      },
+      "ConnectionStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status",
+          "checked_at",
+          "capabilities",
+          "issues"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "connected",
+              "degraded",
+              "unavailable"
+            ]
+          },
+          "checked_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+            "description": "ISO 8601 UTC timestamp; offsets other than Z are not accepted."
+          },
+          "capabilities": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "order_reads",
+              "offer_reads",
+              "availability_writes",
+              "personal_detail",
+              "checkout_inventory",
+              "shared_marketplace_stock_verified"
+            ],
+            "properties": {
+              "order_reads": {
+                "type": "boolean"
+              },
+              "offer_reads": {
+                "type": "boolean"
+              },
+              "availability_writes": {
+                "type": "boolean"
+              },
+              "personal_detail": {
+                "type": "boolean"
+              },
+              "checkout_inventory": {
+                "type": "boolean"
+              },
+              "shared_marketplace_stock_verified": {
+                "type": "boolean"
+              }
+            }
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Issue"
+            }
+          }
+        }
+      },
+      "ActivationPreview": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "cutoff",
+          "marketplace_ids"
+        ],
+        "properties": {
+          "cutoff": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+            "description": "ISO 8601 UTC timestamp; offsets other than Z are not accepted."
+          },
+          "marketplace_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          }
+        }
+      },
+      "ActivationConfirm": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "snapshot_id",
+          "expected_version",
+          "line_decisions"
+        ],
+        "properties": {
+          "snapshot_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Optimistic concurrency version; stale versions return 409."
+          },
+          "line_decisions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LineDecision"
+            },
+            "description": "Explicitly reviewed decisions covering every outstanding eligible line; omissions, duplicate lines and stale snapshots return 409."
+          }
+        }
+      },
+      "OrdersPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "count",
+          "limit",
+          "offset"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrderSummary"
+            }
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "ProductsPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "count",
+          "limit",
+          "offset"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Offer"
+            }
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "IncidentsPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "count",
+          "limit",
+          "offset"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Incident"
+            }
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "JobsPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "count",
+          "limit",
+          "offset"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Job"
+            }
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "ActivationReviewLine": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "order_id",
+          "line_id",
+          "seller_sku",
+          "outstanding_units",
+          "already_accounted_units",
+          "proposed_effect",
+          "issues"
+        ],
+        "properties": {
+          "order_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "line_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "seller_sku": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "outstanding_units": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "already_accounted_units": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "proposed_effect": {
+            "type": "string",
+            "enum": [
+              "hold",
+              "debit",
+              "release",
+              "informational",
+              "review_required"
+            ]
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Issue"
+            }
+          }
+        }
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "Invalid input",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "code": "invalid_input",
+              "message": "Check the request fields.",
+              "request_id": "req-1"
+            }
+          }
+        }
+      },
+      "Unauthenticated": {
+        "description": "Medusa Admin authentication required",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "code": "unauthenticated",
+              "message": "Admin authentication is required.",
+              "request_id": "req-1"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "Required explicit grant is absent",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "code": "forbidden",
+              "message": "The required grant is missing.",
+              "request_id": "req-1"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "Unknown resource within this seller and environment",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "code": "not_found",
+              "message": "The resource was not found.",
+              "request_id": "req-1"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "Stale version or review, conflicting idempotency key, or unresolved safety precondition",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "code": "stale_review",
+              "message": "Refresh the preview.",
+              "request_id": "req-1"
+            }
+          }
+        }
+      },
+      "Throttled": {
+        "description": "Throttled; respect Retry-After",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "code": "throttled",
+              "message": "Retry after the indicated delay.",
+              "request_id": "req-1"
+            }
+          }
+        },
+        "headers": {
+          "Retry-After": {
+            "description": "Delay in seconds before retrying.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "example": 30
+          }
+        }
+      },
+      "UpstreamUnavailable": {
+        "description": "Upstream unavailable; no provider payload is exposed",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "code": "upstream_unavailable",
+              "message": "The service is temporarily unavailable.",
+              "request_id": "req-1"
+            }
+          }
+        },
+        "headers": {
+          "Retry-After": {
+            "description": "Delay in seconds before retrying.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "example": 30
+          }
+        }
+      }
+    }
+  },
+  "x-admin-grants": {
+    "combination": "all",
+    "inheritance": "none",
+    "grants": [
+      "amazon_fbm.read",
+      "amazon_fbm.pii",
+      "amazon_fbm.manage"
+    ],
+    "description": "All operation x-required-grants must be present. No grant implies another; manage does not imply read or pii."
+  }
+}
