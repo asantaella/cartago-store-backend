@@ -1,6 +1,7 @@
 "use strict"
 
-// Read-only Orders v2026-01-01 / Listings Items v2021-08-01 adapter.
+// Orders v2026-01-01 / Listings Items v2021-08-01 adapter. The only write is
+// the FBM availability of an existing listing.
 // Never propagate provider bodies, request URLs, headers, or fetch error causes.
 function failure(code, status = 503) {
   const error = new Error("Amazon read failed.")
@@ -42,8 +43,9 @@ function createClient(options = {}) {
   let tokenExpires = 0
   let refreshing = null
 
-  async function request(url, init = {}) {
-    for (let attempt = 0; attempt <= retries; attempt++) {
+  // `limit` is zero for writes: the caller must read back before sending again.
+  async function request(url, init = {}, limit = retries) {
+    for (let attempt = 0; attempt <= limit; attempt++) {
       const abort = new AbortController()
       const timer = setTimeout(() => abort.abort(), timeout)
       let retryDelay
@@ -54,15 +56,18 @@ function createClient(options = {}) {
         const status = response.status
         const retryAfter = response.headers.get("retry-after")
         await response.body?.cancel()
-        if (![429, 500, 502, 503, 504].includes(status) || attempt === retries) {
-          throw failure(status === 401 || status === 403 ? "amazon_not_authorized" : status === 429 ? "amazon_throttled" : "amazon_unavailable", status)
+        if (![429, 500, 502, 503, 504].includes(status) || attempt === limit) {
+          const error = failure(status === 401 || status === 403 ? "amazon_not_authorized" : status === 429 ? "amazon_throttled" : "amazon_unavailable", status)
+          const seconds = Number(retryAfter)
+          if (status === 429 && retryAfter != null && Number.isFinite(seconds) && seconds >= 0) error.retry_after_ms = seconds * 1000
+          throw error
         }
         retryDelay = retryAfter == null ? null : /^\d+(?:\.\d+)?$/.test(retryAfter) ? Number(retryAfter) * 1000 : Math.max(0, Date.parse(retryAfter) - Date.now())
         // A long provider delay must not be shortened into an early retry.
         if (retryDelay != null && (!Number.isFinite(retryDelay) || retryDelay > maxDelay)) throw failure("amazon_throttled", status)
       } catch (error) {
         if (error.code && error.status) throw error
-        if (attempt === retries) throw failure(abort.signal.aborted ? "amazon_timeout" : "amazon_unavailable")
+        if (attempt === limit) throw failure(abort.signal.aborted ? "amazon_timeout" : "amazon_unavailable")
       } finally { clearTimeout(timer) }
       const delay = retryDelay ?? Math.min(maxDelay, retryBase * 2 ** attempt + Math.floor(Math.random() * retryBase))
       await new Promise(resolve => setTimeout(resolve, delay))
@@ -84,12 +89,12 @@ function createClient(options = {}) {
     }
     return refreshing
   }
-  async function read(path, query) {
+  async function read(path, query, init = {}, limit) {
     const url = new URL(path, base)
     url.search = new URLSearchParams(query)
     for (let attempt = 0; attempt < 2; attempt++) {
       const access = await accessToken()
-      try { return await request(url, { headers: { "x-amz-access-token": access, accept: "application/json" }, cache: "no-store" }) }
+      try { return await request(url, { ...init, headers: { ...init.headers, "x-amz-access-token": access, accept: "application/json" }, cache: "no-store" }, limit) }
       catch (error) {
         if (error.status !== 401 || attempt) throw error
         token = null
@@ -122,6 +127,8 @@ function createClient(options = {}) {
     if (!/^\d+(?:\.\d+)?$/.test(amount) || !/^[A-Z]{3}$/.test(value.currencyCode)) throw failure("amazon_invalid_response")
     return { amount, currency: value.currencyCode }
   }
+  const listingPath = sku => `/listings/2021-08-01/items/${encodeURIComponent(credentials.seller_id)}/${encodeURIComponent(id(sku))}`
+  const listingIssues = list => (Array.isArray(list) ? list : []).map(i => ({ code: String(i.code).slice(0, 100), severity: i.severity === "ERROR" ? "ERROR" : "WARNING" }))
   return {
     async orders(marketplaceId, cutoffIso) {
       id(marketplaceId)
@@ -159,6 +166,21 @@ function createClient(options = {}) {
         unique.set(item.sku, { seller_sku: item.sku, marketplace_id: marketplaceId, asin: summary?.asin ?? null, price: money(offer?.price), observed_quantity: units(item.fulfillmentAvailability?.find(a => a.fulfillmentChannelCode === "DEFAULT")?.quantity, null) })
       }
       return [...unique.values()]
+    },
+    async listing(marketplaceId, sku) {
+      const item = await read(listingPath(sku), { marketplaceIds: id(marketplaceId), includedData: "summaries,fulfillmentAvailability,issues" })
+      if (item.sku !== sku) throw failure("amazon_invalid_response")
+      return { seller_sku: sku, quantity: units(item.fulfillmentAvailability?.find(a => a.fulfillmentChannelCode === "DEFAULT")?.quantity, null),
+        product_type: item.summaries?.find(s => s.marketplaceId === marketplaceId)?.productType ?? "PRODUCT", issues: listingIssues(item.issues) }
+    },
+    // ACCEPTED only means processing; verify through listing().
+    async setQuantity(marketplaceId, sku, quantity, productType = "PRODUCT") {
+      if (!Number.isSafeInteger(quantity) || quantity < 0) throw failure("invalid_amazon_input", 400)
+      const body = await read(listingPath(sku), { marketplaceIds: id(marketplaceId) }, {
+        method: "PATCH", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ productType: id(productType), patches: [{ op: "replace", path: "/attributes/fulfillment_availability", value: [{ fulfillment_channel_code: "DEFAULT", quantity }] }] }),
+      }, 0)
+      return { status: body.status === "ACCEPTED" ? "ACCEPTED" : "INVALID", issues: listingIssues(body.issues) }
     },
     async customer(amazonOrderId) {
       const result = await read(`/orders/2026-01-01/orders/${encodeURIComponent(id(amazonOrderId))}`, { includedData: "BUYER,RECIPIENT" })

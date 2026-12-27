@@ -60,7 +60,7 @@ test("customer details are transient, missing billing stays null and denial does
   assert.equal(absent.billing_address, null)
 })
 
-test("client isolates destinations and credentials and has no write interface", () => {
+test("client isolates destinations and credentials and exposes only availability writes", () => {
   for (const options of [
     { endpoint: "https://sellingpartnerapi-eu.amazon.com" },
     { endpoint: "http://example.invalid" },
@@ -71,7 +71,7 @@ test("client isolates destinations and credentials and has no write interface", 
     { environment: "live", endpoint: "https://sellingpartnerapi-eu.amazon.com", client_id: "mock-client", client_secret: "mock-secret", refresh_token: "mock-refresh", seller_id: "seller-test" },
     { environment: "mock", client_secret: "live-secret-must-never-be-sent" },
   ]) assert.throws(() => createClient(options), error => error.code === "invalid_amazon_configuration" && !error.message.includes("secret"))
-  assert.deepEqual(Object.keys(createClient()), ["orders", "offers", "customer"])
+  assert.deepEqual(Object.keys(createClient()), ["orders", "offers", "listing", "setQuantity", "customer"])
 })
 
 test("client recovers expired authentication and transient faults but bounds retries with redacted errors", async t => {
@@ -185,4 +185,46 @@ test("permanent OAuth rejection is never retried as an expired provider access t
   const client = createClient({ endpoint: `http://127.0.0.1:${provider.address().port}` })
   await assert.rejects(client.offers("market-1"), { code: "amazon_not_authorized" })
   assert.equal(calls, 1)
+})
+
+test("listing reads live FBM availability and setQuantity patches only that channel with authentication", async t => {
+  const { endpoint, server, client } = await fixture(t)
+  await control(endpoint, "publication", { delay_ms: 0 })
+  const patches = []
+  server.on("request", req => {
+    if (req.method !== "PATCH") return
+    let body = ""
+    req.on("data", chunk => { body += chunk })
+    req.on("end", () => patches.push({ url: req.url, token: req.headers["x-amz-access-token"], body: JSON.parse(body) }))
+  })
+  assert.deepEqual(await client.listing("market-1", "SKU-EXACT-1"), { seller_sku: "SKU-EXACT-1", quantity: 10, product_type: "PRODUCT", issues: [] })
+  assert.deepEqual(await client.setQuantity("market-1", "SKU-EXACT-1", 4, "PRODUCT"), { status: "ACCEPTED", issues: [] })
+  assert.equal(patches.length, 1)
+  assert.equal(patches[0].url, "/listings/2021-08-01/items/seller-test/SKU-EXACT-1?marketplaceIds=market-1")
+  assert.match(patches[0].token, /^mock-access-/)
+  assert.deepEqual(patches[0].body, { productType: "PRODUCT", patches: [{ op: "replace", path: "/attributes/fulfillment_availability", value: [{ fulfillment_channel_code: "DEFAULT", quantity: 4 }] }] })
+  assert.equal((await client.listing("market-1", "SKU-EXACT-1")).quantity, 4)
+  await assert.rejects(client.listing("market-1", "NOPE"), { status: 404 })
+  await assert.rejects(client.setQuantity("market-1", "SKU-EXACT-1", -1), { code: "invalid_amazon_input" })
+})
+
+test("availability writes are never retried inside the client and failures expose no secrets", async t => {
+  const { endpoint, server, client } = await fixture(t, { request_timeout_ms: 50 })
+  await client.listing("market-1", "SKU-EXACT-1")
+  let calls = 0
+  server.on("request", req => { if (req.method === "PATCH") calls++ })
+  for (const [kind, extra, expected] of [
+    ["throttle", { retry_after: 7 }, { code: "amazon_throttled", status: 429, retry_after_ms: 7000 }],
+    ["server_error", {}, { code: "amazon_unavailable", status: 500 }],
+    ["timeout", { delay_ms: 150 }, { code: "amazon_timeout" }],
+  ]) {
+    await control(endpoint, "scenario", { kind, method: "PATCH", count: 3, ...extra })
+    calls = 0
+    await assert.rejects(client.setQuantity("market-1", "SKU-EXACT-1", 4), error => {
+      for (const [key, value] of Object.entries(expected)) assert.equal(error[key], value, `${kind}.${key}`)
+      assert.equal(/synthetic@example|mock-secret|mock-access|DO_NOT_LEAK|127\.0\.0\.1/.test(String(error) + error.stack?.split("\n")[0] + JSON.stringify(error)), false)
+      return true
+    })
+    assert.equal(calls, 1, kind)
+  }
 })

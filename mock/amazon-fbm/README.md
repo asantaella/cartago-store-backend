@@ -25,12 +25,15 @@ The two seeded orders are `111-0000000-0000001` / `111-0000000-0000002`, each wi
 2 unshipped units; offers are `SKU-EXACT-1` / `SKU-UNMATCHED-1`, each quantity 10,
 EUR 12.50. Order total is EUR 25.00. All buyer/address fields are invented.
 
-## Read-only client
+## Client
 
 `plugins/medusa-plugin-amazon-fbm/src/sp-api.js` exports `createClient(options)`.
-It exposes only `orders(marketplaceId, cutoffIso)`, `offers(marketplaceId)` and
-`customer(amazonOrderId)`, all asynchronous. The same code handles mock and live
-protocol shapes; there is NO stock, order, catalog, or listing write operation.
+It exposes `orders(marketplaceId, cutoffIso)`, `offers(marketplaceId)`,
+`listing(marketplaceId, sku)`, `customer(amazonOrderId)` and one write,
+`setQuantity(marketplaceId, sku, quantity, productType)`, all asynchronous. The same
+code handles mock and live protocol shapes. The write patches only the FBM
+availability of an existing listing and is never retried inside the client; there is
+no order, catalog, or listing creation.
 
 ```js
 const { createClient } = require('../../plugins/medusa-plugin-amazon-fbm/src/sp-api')
@@ -94,6 +97,11 @@ curl -sS -X POST http://127.0.0.1:4010/__mock/sale \
   Transient faults consume count; shape/PII/stale/duplicate modes last until cleared.
   Stale reads freeze orders at activation; duplicate pages deliberately repeat a
   token, demonstrating bounded failure. The state and active scenario survive restart.
+  Optional `method` (`GET` or `PATCH`) limits `throttle`, `server_error` and `timeout`
+  to that method; `timeout` with `PATCH` is a timeout before acceptance.
+- `/__mock/publication`: `delay_ms` (default 100) before accepted quantities are visible.
+- `/__mock/listing`: `seller_sku`, `quantity` (null omits the FBM channel), optional
+  `marketplace_id` and `other_channels`. Adds or replaces one synthetic listing.
 
 The mock implements LWA `/auth/o2/token`, Orders `/orders/2026-01-01/orders` and
 `/{orderId}`, Listings `/listings/2021-08-01/items/seller-test`. Access tokens are
@@ -103,11 +111,10 @@ Only explicit GET requests including `BUYER` or `RECIPIENT` expose those synthet
 personal fields; the client uses the individual customer read, never bulk PII.
 PII denial does not affect nonpersonal summary reads.
 
-For FUTURE publication tests ONLY, the standalone mock also accepts PATCH on an
-existing seller SKU with a single `/attributes/fulfillment_availability` replace
-patch. HTTP 200 ACCEPTED schedules publication after 100ms; the next read applies
-it. A timeout-after-acceptance still persists the send. This is intentionally NOT
-exposed by the read-only client and does not authorize or implement phase 4 writes.
+The mock also serves `GET` and `PATCH` for one listing. `PATCH` accepts a single
+`/attributes/fulfillment_availability` replace patch, answers `ACCEPTED` and applies
+it after the publication delay on a later request, preserving other channels. A
+timeout after acceptance still persists the send.
 
 ## Checks and verified source shapes
 
