@@ -97,7 +97,9 @@ const plugins = [
   },
 ];
 
-// Read-only FBM is opt-in and permanently dry-run; this flag cannot enable stock writes.
+// FBM is opt-in and starts in dry-run; AMAZON_FBM_ENABLED alone cannot enable stock writes. In live,
+// writes also need AMAZON_FBM_LIVE_WRITES_AUTHORIZED_FOR equal to the seller and settings in active
+// mode, which only a confirmed activation review sets (see the plugin RUNBOOK).
 if (process.env.AMAZON_FBM_ENABLED === "true") {
   plugins.push({
     resolve: path.resolve(__dirname, "plugins/medusa-plugin-amazon-fbm"),
@@ -111,6 +113,7 @@ if (process.env.AMAZON_FBM_ENABLED === "true") {
       client_id: process.env.AMAZON_FBM_CLIENT_ID,
       client_secret: process.env.AMAZON_FBM_CLIENT_SECRET,
       refresh_token: process.env.AMAZON_FBM_REFRESH_TOKEN,
+      live_writes_authorized_for: process.env.AMAZON_FBM_LIVE_WRITES_AUTHORIZED_FOR,
     },
   });
 }

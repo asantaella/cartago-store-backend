@@ -5,7 +5,8 @@ It starts in dry-run, writing only plugin records. After an
 [activation review](ADMIN.md#activation) in the `mock` environment, order
 intake adjusts checkout stock through the [stock ledger](LEDGER.md) and
 [publication](PUBLICATION.md) updates Amazon availability. Activation in `live`
-is refused. No native orders or dashboard UI.
+is refused unless [live writes are authorized](#live-write-authorization). No
+native orders or dashboard UI. Operations: [runbook](RUNBOOK.md).
 
 ## Local quick start
 
@@ -43,8 +44,21 @@ scope fails closed. No existing plugins or inventory providers are replaced.
 
 `capabilities()` reports `mode: dry-run`, `inventory_writes: false`,
 `amazon_writes: false` and `host_write_guarantees_unproven` until a confirmed
-activation in `mock`. No environment variable opens this gate. Selecting `live`
-only names a scope; it cannot activate writes. Explicit reads use the configured destination.
+activation. Selecting `live` only names a scope; without the authorization below
+it cannot activate writes. Explicit reads use the configured destination.
+
+### Live write authorization
+
+`AMAZON_FBM_LIVE_WRITES_AUTHORIZED_FOR` (option `live_writes_authorized_for`)
+must equal `AMAZON_FBM_SELLER_ID` exactly for activation and writes in `live`.
+Any other value, or none, keeps the refusal: confirmation returns 409 and a
+settings row edited to `active` still writes nothing. The value permits writes;
+the settings mode decides whether they happen. With settings in `dry_run` it
+activates nothing until an [activation review](ADMIN.md#activation) is
+confirmed, but with settings already `active` writes resume at startup without a
+new review. It is ignored in `mock` and read only at startup. Return settings to
+`dry_run` before removing or setting it, and set it only after the
+[runbook](RUNBOOK.md) checklist is complete.
 
 Medusa discovers the checked-in `dist/services/amazon-fbm.js` entry and
 `dist/migrations/1760000000000-amazon-fbm-foundation.js` migration. The service

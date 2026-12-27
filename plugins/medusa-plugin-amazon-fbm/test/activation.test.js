@@ -22,14 +22,14 @@ const line = (id, extra = {}) => ({ amazon_order_item_id: id, seller_sku: 'EXACT
 const order = (id, status, lines, extra = {}) => ({ amazon_order_id: id, marketplace_id: 'market-1', status,
   purchased_at: day(0), updated_at: day(1), total: null, lines, ...extra });
 
-async function setup(t, { environment = 'mock', quantity = 20 } = {}) {
+async function setup(t, { environment = 'mock', quantity = 20, ...extra } = {}) {
   const pg = postgres(t);
   const db = await new DataSource({ ...pg.options, migrations: [path.resolve(__dirname, '../dist/migrations/*.js')] }).initialize();
   t.after(() => db.destroy());
   await db.runMigrations();
   await db.query('CREATE TABLE product_variant (id text PRIMARY KEY, sku text, inventory_quantity integer NOT NULL, deleted_at timestamptz)');
   await db.query("INSERT INTO product_variant VALUES ('variant-1','EXACT',$1,NULL)", [quantity]);
-  const service = new AmazonFbm({ manager: db.manager }, { environment, seller_id: 'seller-test' });
+  const service = new AmazonFbm({ manager: db.manager }, { environment, seller_id: 'seller-test', ...extra });
   service.fbmOptions = { environment, seller_id: 'seller-test', marketplace_ids: ['market-1'], history_cutoff: cutoff, default_buffer: 0 };
   for (const [actor, grant] of [['manager', 'manage'], ['manager', 'read'], ['reader', 'read']]) {
     await db.query('INSERT INTO amazon_fbm_grant VALUES ($1,$2,$3,$4)', [environment, 'seller-test', actor, `amazon_fbm.${grant}`]);
@@ -204,6 +204,71 @@ test('activation is refused in the live environment', async t => {
   await h.settings();
   assert.equal(h.service.writesActive(), false, 'even a tampered row never enables live writes');
   assert.equal(h.service.capabilities().amazon_writes, false);
+});
+
+test('live activation opens only with an authorization naming the configured seller', async t => {
+  for (const live_writes_authorized_for of ['other-seller', ' seller-test', true, 'SELLER-TEST']) {
+    const h = await setup(t, { environment: 'live', live_writes_authorized_for });
+    await h.read('reconciliation');
+    const response = await h.confirm(await h.preview());
+    assert.equal(response.status, 409, JSON.stringify(live_writes_authorized_for));
+    await h.db.query("UPDATE amazon_fbm_settings SET mode='active'");
+    await h.settings();
+    assert.equal(h.service.writesActive(), false, 'a non-matching authorization never enables live writes');
+    h.service.fbmOptions.environment = 'mock';
+    assert.equal(h.service.writesActive(), false, 'relabeling a live instance as mock grants nothing');
+  }
+  const h = await setup(t, { environment: 'live', live_writes_authorized_for: 'seller-test' });
+  assert.equal(h.service.writesActive(), false);
+  assert.equal((await h.settings()).mode, 'dry_run', 'the authorization alone activates nothing');
+  assert.equal(h.service.capabilities().amazon_writes, false);
+  await h.activate();
+  assert.equal((await h.settings()).mode, 'live');
+  assert.equal(h.service.writesActive(), true);
+  assert.deepEqual(h.service.capabilities(), { mode: 'active', inventory_writes: true, amazon_writes: true, reason: null });
+  h.service.fbmOptions.seller_id = 'other-seller';
+  assert.equal(h.service.writesActive(), false, 'the authorization covers only its own seller scope');
+});
+
+test('changing plugin options after construction cannot open live writes', () => {
+  const options = { environment: 'live', seller_id: 'seller-test' };
+  const service = new AmazonFbm({ manager: {} }, options);
+  service.settings_ = { mode: 'active' };
+  Object.assign(options, { environment: 'mock', live_writes_authorized_for: 'seller-test' });
+  assert.equal(service.writesActive(), false);
+});
+
+test('with settings already active, the live authorization resumes writes without a new review (runbook)', async t => {
+  const h = await setup(t, { environment: 'live', live_writes_authorized_for: 'seller-test' });
+  await h.read('reconciliation');
+  await h.db.query("UPDATE amazon_fbm_settings SET mode='active', activated_at=clock_timestamp()-interval '10 days'");
+  h.amazon.orders = [order('o', 'pending', [line('a')])];
+  await h.read('orders');
+  assert.equal(h.service.writesActive(), true);
+  assert.equal(await h.stock(), 18);
+});
+
+test('a cancellation seen during a rollback is applied by the ledger after re-activation (runbook)', async t => {
+  const h = await setup(t);
+  await h.activate();
+  const now = () => new Date().toISOString();
+  h.amazon.orders = [order('o', 'pending', [line('a')], { purchased_at: now(), updated_at: now() })];
+  await h.read('orders');
+  assert.equal(await h.stock(), 18);
+  const { version } = await h.settings();
+  await h.ok('PATCH', '/settings', '/settings', { expected_version: version, mode: 'dry_run' });
+  h.amazon.orders = [order('o', 'canceled', [line('a', { confirmed_canceled_units: 2 })], { purchased_at: h.amazon.orders[0].purchased_at, updated_at: now() })];
+  await h.read('reconciliation');
+  assert.equal(await h.stock(), 18, 'dry-run changes no stock');
+  await h.activate();
+  await h.read('reconciliation');
+  assert.equal(await h.stock(), 20, 'released once by the ledger; a manual correction would double it');
+});
+
+test('the live authorization has no effect in the mock environment', async t => {
+  const h = await setup(t, { live_writes_authorized_for: 'other-seller' });
+  await h.activate();
+  assert.equal(h.service.writesActive(), true);
 });
 
 test('active intake applies hold, shipment and cancellation, and returning to dry-run stops writes', async t => {

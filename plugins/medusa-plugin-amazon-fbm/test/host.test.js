@@ -57,6 +57,9 @@ test("host configuration preserves existing plugins and modules until explicitly
   assert.equal(enabled.modules.inventoryService, undefined);
   assert.equal(enabled.modules.stockLocationService, undefined);
   assert.equal(enabled.plugins.at(-1).resolve, pluginPath);
+  assert.equal(enabled.plugins.at(-1).options.live_writes_authorized_for, undefined, "live writes stay unauthorized by default");
+  const authorized = config({ AMAZON_FBM_ENABLED: "true", AMAZON_FBM_SELLER_ID: "seller-test", AMAZON_FBM_LIVE_WRITES_AUTHORIZED_FOR: "seller-test" });
+  assert.equal(authorized.plugins.at(-1).options.live_writes_authorized_for, "seller-test");
 });
 
 test("actual legacy host hold reduces checkout availability and release restores it", async (t) => {

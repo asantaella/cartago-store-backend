@@ -1,6 +1,6 @@
 # Admin routes and durable jobs
 
-The Amazon FBM dashboard interface is exposed when the existing `AMAZON_FBM_ENABLED` plugin registration is enabled. It starts in dry-run, where it changes no Medusa inventory and writes nothing to Amazon. Writes can be activated only in the `mock` environment; activation in `live` is refused. It never creates Medusa orders.
+The Amazon FBM dashboard interface is exposed when the existing `AMAZON_FBM_ENABLED` plugin registration is enabled. It starts in dry-run, where it changes no Medusa inventory and writes nothing to Amazon. Writes can be activated in the `mock` environment; activation in `live` is refused unless the seller-bound [live write authorization](README.md#live-write-authorization) is configured. It never creates Medusa orders.
 
 ## Available interface
 
@@ -32,7 +32,7 @@ One row per environment and seller is seeded from the plugin options on first us
 ## Activation
 
 1. `POST /activation/preview` with `{"cutoff","marketplace_ids"}` and an `Idempotency-Key`. The markets must be exactly the enabled set (409 otherwise) and the cutoff not in the future. The job refreshes mapping from already captured orders (it reads nothing from Amazon). Each market needs a clean capture from the last 30 minutes, otherwise the job fails with `capture_required`: run a reconciliation first and `GET /jobs/{id}` returns `snapshot`: every open line since the cutoff with units not yet applied, valid for 30 minutes. `already_accounted_units` is prefilled from completed dry-run incident reviews. Lines needing review appear as `review_required`.
-2. `POST /activation/confirm` with `{"snapshot_id","expected_version","line_decisions"}`: exactly one decision per snapshot line, `already_accounted_units` no greater than outstanding and 0 for `review_required` lines. 409 when incomplete, stale (order, line, variant, stock or settings changed, or expired) or in the `live` environment. The worker rechecks everything, including the requester's manage grant; a failed job carries `stale_review`, `invalid_line_decisions`, `forbidden` or the ledger conflict, and applies nothing.
+2. `POST /activation/confirm` with `{"snapshot_id","expected_version","line_decisions"}`: exactly one decision per snapshot line, `already_accounted_units` no greater than outstanding and 0 for `review_required` lines. 409 when incomplete, stale (order, line, variant, stock or settings changed, or expired) or in the `live` environment without the live write authorization. The worker rechecks everything, including the requester's manage grant; a failed job carries `stale_review`, `invalid_line_decisions`, `forbidden` or the ledger conflict, and applies nothing.
 
 A successful confirmation records the accounted units, applies the remaining units to checkout stock, sets the history cutoff, switches to active mode, increments `activation_revision`, marks the used review decisions consumed and queues publication. Simulation records are never executed. `review_required` lines are not applied; resolve their incidents and the next order intake picks them up. Lines already in the ledger keep following Amazon after a later re-activation cutoff, so a cancel still releases stock.
 

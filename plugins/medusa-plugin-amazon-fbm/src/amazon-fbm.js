@@ -31,6 +31,12 @@ class AmazonFbmService extends TransactionBaseService {
         { message: "invalid_scope: default_buffer (AMAZON_FBM_DEFAULT_BUFFER) must be a nonnegative integer" });
     }
     this.scope_ = [options.environment, options.seller_id];
+    // Live writes need an explicit authorization that names this exact seller. It is held
+    // outside fbmOptions so no settings row or option refresh can grant it.
+    // Decided once: later changes to the options object grant nothing.
+    const permitted = options.environment === "mock" ||
+      (options.environment === "live" && options.live_writes_authorized_for === options.seller_id);
+    this.authorizedAtConstruction_ = () => permitted;
     this.fbmOptions = {
       environment: options.environment,
       seller_id: options.seller_id,
@@ -77,9 +83,16 @@ class AmazonFbmService extends TransactionBaseService {
     }
   }
 
-  // Reflects the settings last loaded by this instance. Live writes are never enabled.
+  // Reflects the settings last loaded by this instance. In live, writes also need the
+  // seller-bound authorization given at construction.
   writesActive() {
-    return this.settings_?.mode === "active" && this.fbmOptions.environment === "mock";
+    return this.settings_?.mode === "active" && this.writesPermitted();
+  }
+
+  writesPermitted() {
+    // The construction-time decision applies only to the scope it was made for: fbmOptions is
+    // mutable (tests and loaders replace it), so a relabeled environment or seller grants nothing.
+    return this.authorizedAtConstruction_() && this.fbmOptions.environment === this.scope_[0] && this.fbmOptions.seller_id === this.scope_[1];
   }
 
   async queuePublication(manager, variantIds, reason) {
