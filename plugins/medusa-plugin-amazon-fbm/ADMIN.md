@@ -40,7 +40,7 @@ A successful confirmation records the accounted units, applies the remaining uni
 
 While active, the read worker applies captured lines to the [ledger](LEDGER.md) in the same fenced transaction as the capture, after rechecking mode and `activation_revision`. Ledger conflicts (`allocation_review_required`, `stale`, `variant_conflict`) become job and poll issues without aborting other lines. Orders purchased before activation that are first seen already shipped or canceled have no stock effect. Reconciliation also requeues publication of every matched variant.
 
-`dist/jobs/amazon-fbm-schedule.js` runs every minute. Only with `automation_enabled` it enqueues an `orders` job per market once `order_poll_seconds` passed since the last successful poll, and a `reconciliation` job per `reconciliation_seconds`, without stacking unfinished jobs.
+`dist/jobs/amazon-fbm-schedule.js` runs every minute. Only with `automation_enabled` it enqueues an `orders` job per market once `order_poll_seconds` passed since the last successful poll, and a `reconciliation` job once `reconciliation_seconds` passed since the last one was queued, without stacking unfinished jobs.
 
 `POST /connection/check` calls the order and offer read methods for the first enabled market and returns `connected`, `degraded` or `unavailable`. Personal detail and shared marketplace stock are not probed and are reported false.
 

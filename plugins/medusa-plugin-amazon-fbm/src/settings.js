@@ -75,9 +75,14 @@ async function enqueueDue(service, now = Date.now()) {
     const [poll] = await manager.query(`SELECT data FROM amazon_fbm_projection
       WHERE environment=$1 AND seller_id=$2 AND kind='polls' AND identity=$3`, [...scope(service), market]);
     const last = Date.parse(poll?.data.last_success_at || 0);
+    // Reconciliation is due a full interval after the last one was queued, not at
+    // every time-bucket boundary.
+    const [reconciled] = await manager.query(`SELECT max(created_at) AS at FROM amazon_fbm_job
+      WHERE environment=$1 AND seller_id=$2 AND kind='reconciliation' AND marketplace_id=$3`, [...scope(service), market]);
+    const lastReconciliation = reconciled?.at ? reconciled.at.getTime() : 0;
     for (const [kind, seconds, due] of [
       ['orders', settings.order_poll_seconds, now - last >= settings.order_poll_seconds * 1000],
-      ['reconciliation', settings.reconciliation_seconds, true],
+      ['reconciliation', settings.reconciliation_seconds, now - lastReconciliation >= settings.reconciliation_seconds * 1000],
     ]) {
       if (!due) continue;
       const key = `schedule:${kind}:${market}:${seconds}:${Math.floor(now / (seconds * 1000))}`;

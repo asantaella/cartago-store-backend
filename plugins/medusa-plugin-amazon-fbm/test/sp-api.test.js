@@ -209,14 +209,15 @@ test("listing reads live FBM availability and setQuantity patches only that chan
 })
 
 test("availability writes are never retried inside the client and failures expose no secrets", async t => {
-  const { endpoint, server, client } = await fixture(t, { request_timeout_ms: 50 })
+  // Wide margins: a loaded host must not turn a fast 500 into a client timeout.
+  const { endpoint, server, client } = await fixture(t, { request_timeout_ms: 300 })
   await client.listing("market-1", "SKU-EXACT-1")
   let calls = 0
   server.on("request", req => { if (req.method === "PATCH") calls++ })
   for (const [kind, extra, expected] of [
     ["throttle", { retry_after: 7 }, { code: "amazon_throttled", status: 429, retry_after_ms: 7000 }],
     ["server_error", {}, { code: "amazon_unavailable", status: 500 }],
-    ["timeout", { delay_ms: 150 }, { code: "amazon_timeout" }],
+    ["timeout", { delay_ms: 900 }, { code: "amazon_timeout" }],
   ]) {
     await control(endpoint, "scenario", { kind, method: "PATCH", count: 3, ...extra })
     calls = 0

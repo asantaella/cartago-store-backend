@@ -236,9 +236,12 @@ test('timeout after acceptance reads back before retrying and does not write twi
   assert.equal(s.patches(), 2);
   await s.run();
   assert.equal(s.patches(), 2);
-  await new Promise(resolve => setTimeout(resolve, 650));
-  await s.run();
-  assert.equal(s.patches(), 2);
+  // Wait for the delayed publication without a fixed sleep; never a third write.
+  for (let i = 0; i < 20 && (await s.outbox()).status !== 'verified'; i++) {
+    await new Promise(resolve => setTimeout(resolve, 200));
+    await s.run();
+    assert.equal(s.patches(), 2);
+  }
   assert.equal((await s.outbox()).status, 'verified');
   assert.deepEqual(await s.quantities(), [8, 8]);
 });
