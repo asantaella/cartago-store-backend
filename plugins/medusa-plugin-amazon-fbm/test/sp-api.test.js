@@ -119,10 +119,11 @@ test("duplicate pagination cannot loop forever and configured page bounds fail c
 })
 
 test("timeouts are bounded and requests do not forward secrets in errors", async t => {
-  const { endpoint, client } = await fixture(t, { request_timeout_ms: 20, max_retries: 0 })
+  // The timeout must stay well above an ordinary read under suite load and well below the delay.
+  const { endpoint, client } = await fixture(t, { request_timeout_ms: 500, max_retries: 0 })
   // Establish authentication before timing a synthetic provider timeout.
   await client.offers("market-1")
-  await control(endpoint, "scenario", { kind: "timeout", count: 1, delay_ms: 80 })
+  await control(endpoint, "scenario", { kind: "timeout", count: 1, delay_ms: 1500 })
   await assert.rejects(client.offers("market-1"), error => error.code === "amazon_timeout" && error.message === "Amazon read failed.")
   assert.equal((await client.offers("market-1")).length, 2)
 })
