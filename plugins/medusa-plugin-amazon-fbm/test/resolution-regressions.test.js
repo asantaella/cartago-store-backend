@@ -66,7 +66,8 @@ test('a resolved allocation incident is not reopened by the same line but a new 
   assert.deepEqual((await h.incidents()).map(i => i.status), ['resolved']);
   await h.refresh([uncertain('o2')]);
   const after = await h.incidents();
-  assert.deepEqual(after.map(i => [i.status, i.affected_lines.length]), [['resolved', 1], ['open', 1]]);
+  // created_at comes from the wall clock, which can step back under load: compare without order.
+  assert.deepEqual(after.map(i => [i.status, i.affected_lines.length]).sort(), [['open', 1], ['resolved', 1]]);
   assert.equal((await h.offer()).sync_status, 'blocked');
 });
 

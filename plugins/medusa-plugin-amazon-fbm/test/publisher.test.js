@@ -67,7 +67,12 @@ async function setup(t, { inventory = 10, buffer = 2 } = {}) {
     { id: randomUUID(), type, status: 'open', variant_id: 'v1', seller_sku: SKU, marketplace_id: 'market-1', ...extra });
   const stock = n => db.query("UPDATE product_variant SET inventory_quantity=$1 WHERE id='v1'", [n]);
   const queue = (ids = ['v1']) => db.manager.transaction(manager => queuePublication(service, manager, ids, 'test'));
+  // With zero backoff a retry is due at once, even if the wall clock just stepped back
+  // (WSL steps it back by up to a second under load). Same rule as acceptance.test.js.
   const run = async () => {
+    await db.query(`UPDATE amazon_fbm_job SET lease_expires_at=clock_timestamp()-interval '1 second'
+      WHERE lease_owner='publication-retry' AND status='running' AND lease_expires_at < clock_timestamp()+interval '20 seconds'`);
+    await db.query(`UPDATE amazon_fbm_publication SET next_attempt_at=NULL WHERE next_attempt_at < clock_timestamp()+interval '20 seconds'`);
     const job = await service.claimJob('publisher-test', 300);
     return job && runPublication(service, job);
   };
@@ -213,8 +218,11 @@ test('delayed acceptance is verified by read-back without sending again', async 
   assert.equal(s.patches(), 2);
   await s.run(); // Still not visible: read again, do not resend.
   assert.equal(s.patches(), 2);
-  await new Promise(resolve => setTimeout(resolve, 450));
-  await s.run();
+  // The mock publishes on its wall clock, which can step back: poll instead of a fixed sleep.
+  for (let i = 0; i < 25 && (await s.outbox()).status !== 'verified'; i++) {
+    await new Promise(resolve => setTimeout(resolve, 200));
+    await s.run();
+  }
   assert.equal((await s.outbox()).status, 'verified');
   assert.equal(s.patches(), 2);
   assert.deepEqual(await s.quantities(), [8, 8]);
