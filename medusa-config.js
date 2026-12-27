@@ -97,13 +97,20 @@ const plugins = [
   },
 ];
 
-// Phase 1 is opt-in and permanently dry-run; this flag cannot enable stock writes.
+// Read-only FBM is opt-in and permanently dry-run; this flag cannot enable stock writes.
 if (process.env.AMAZON_FBM_ENABLED === "true") {
   plugins.push({
     resolve: path.resolve(__dirname, "plugins/medusa-plugin-amazon-fbm"),
     options: {
       environment: process.env.AMAZON_FBM_ENVIRONMENT || "mock",
       seller_id: process.env.AMAZON_FBM_SELLER_ID,
+      marketplace_ids: process.env.AMAZON_FBM_MARKETPLACE_IDS?.split(",").map(id => id.trim()).filter(Boolean),
+      history_cutoff: process.env.AMAZON_FBM_HISTORY_CUTOFF,
+      default_buffer: Number(process.env.AMAZON_FBM_DEFAULT_BUFFER || 0),
+      endpoint: process.env.AMAZON_FBM_ENDPOINT,
+      client_id: process.env.AMAZON_FBM_CLIENT_ID,
+      client_secret: process.env.AMAZON_FBM_CLIENT_SECRET,
+      refresh_token: process.env.AMAZON_FBM_REFRESH_TOKEN,
     },
   });
 }

@@ -1,9 +1,32 @@
-# Amazon FBM: phase 1 foundation
+# Amazon FBM: read-only integration
 
-Local, private JavaScript package for **Medusa 1.20.11 / TypeORM 0.3.20**.
-No build, publication, Amazon connection, HTTP routes, subscribers, background
-workers or stock-changing adapter is included. This is not a working FBM sync.
-See [the specification](../../docs/amazon-fbm-spec.md) for subsequent phases.
+Node 22, Medusa 1.20.11, TypeORM 0.3.20 and PostgreSQL. Local package, no build.
+Only plugin projections, simulations, jobs, incidents and access audits are written.
+No native orders, stock adjustments, publication, activation or dashboard UI.
+
+## Local quick start
+
+1. Start the [synthetic mock](../../mock/amazon-fbm/README.md).
+2. In an isolated host, set `AMAZON_FBM_ENABLED=true`, `AMAZON_FBM_ENVIRONMENT=mock`,
+   `AMAZON_FBM_SELLER_ID=seller-test`, `AMAZON_FBM_MARKETPLACE_IDS=market-1`.
+   Default endpoint: `http://127.0.0.1:4010`. Use a separate database for development.
+3. Apply the three plugin migrations via the host migration process. Provision only
+   the required scoped Admin grants. To exercise matching, use an existing test variant
+   with SKU `SKU-EXACT-1`. The plugin does not create missing products.
+4. With Redis scheduling available, start Medusa and enqueue a reconciliation via
+   [Admin](ADMIN.md). The scheduled consumer checks once per minute for one queued job.
+   Without scheduling the host must invoke `runOnce` explicitly or jobs stay pending.
+   No automatic Amazon polling or write commands are scheduled.
+5. Inspect [proposed effects and mapping incidents](PROJECTIONS.md).
+   The [OpenAPI document](contract/openapi.json) also describes future operations;
+   [Admin](ADMIN.md) lists the implemented subset.
+
+Optional backend-only variables: `AMAZON_FBM_DEFAULT_BUFFER` (nonnegative units,
+default 0), `AMAZON_FBM_HISTORY_CUTOFF` (UTC ISO timestamp, default 30 days back),
+and `AMAZON_FBM_ENDPOINT`. For separately authorized live reads select `live`,
+set seller, comma-separated marketplace IDs, a supported regional Amazon HTTPS
+origin and `AMAZON_FBM_CLIENT_ID`, `AMAZON_FBM_CLIENT_SECRET`, `AMAZON_FBM_REFRESH_TOKEN`.
+Never point live credentials at a mock. No live access is required for tests.
 
 ## Opt-in registration
 
@@ -17,7 +40,7 @@ scope fails closed. No existing plugins or inventory providers are replaced.
 `capabilities()` always reports `mode: dry-run`, `inventory_writes: false`,
 `amazon_writes: false`, and `host_write_guarantees_unproven`. No environment
 variable or job can open this gate. Selecting `live` only names a scope; it
-neither connects to Amazon nor activates writes.
+does not itself perform a request or activate writes. Explicit reads use the configured destination.
 
 Medusa discovers the checked-in `dist/services/amazon-fbm.js` entry and
 `dist/migrations/1760000000000-amazon-fbm-foundation.js` migration. The service
@@ -38,9 +61,8 @@ does not imply read or personal-data access.
 
 There is intentionally no grant-management route or default grant. Trusted
 operators must provision grants out of band after an access-control decision.
-HTTP enforcement and authenticated-route integration tests belong to the phase
-that installs routes; this phase does not claim endpoint authorization coverage.
-The separate OpenAPI contract is a future contract, not executable routes.
+Tests replace the Passport identity provider with a fixture; verify real sessions before deployment.
+See ADMIN.md for the implemented routes.
 
 ## Durable job primitives
 
@@ -61,15 +83,13 @@ integer seconds from 1 through 300 (default 60). Claims atomically select with
 on every claim. Expired work can be reclaimed after a restart. Only the current,
 unexpired token can renew or complete the same scoped job. Expiry is checked
 after obtaining the row lock, including time spent waiting for that lock. No
-database lock is held across a remote call because this package makes none.
+database lock is held across a remote call because the worker fetches before its capture transaction.
 
 **Limit:** expiring leases cannot stop a suspended old process from waking up.
 The token fences these database updates, not arbitrary future stock or HTTP
 side effects. Later workers must recheck ownership/generation in the same
 transaction as local effects and implement durable transition idempotency;
-remote writes need their own serialization and reconciliation. Retry policy,
-checkpoints, audit records and an actual scheduler are not implemented yet.
-There is no production job execution loop.
+remote writes need their own serialization and reconciliation. Read jobs checkpoint each marketplace. There is no stock worker.
 
 ## Verification
 
@@ -77,7 +97,7 @@ From the repository root, with the installed host dependencies and an
 unprivileged PostgreSQL user:
 
 ```sh
-node --test plugins/medusa-plugin-amazon-fbm/test/*.test.js
+node --test plugins/medusa-plugin-amazon-fbm/{test,contract}/*.test.js
 # Include the separate OpenAPI contract checks as well:
 npm --prefix plugins/medusa-plugin-amazon-fbm test
 ```

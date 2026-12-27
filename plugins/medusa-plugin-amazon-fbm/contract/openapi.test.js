@@ -37,15 +37,7 @@ const expectedOperations = {
   'POST /activation/confirm': ['manage'],
 };
 
-function resolve(api, value) {
-  if (!value.$ref) return value;
-  assert.match(value.$ref, /^#\//, 'references must remain local');
-  const target = value.$ref.slice(2).split('/').reduce((node, key) => {
-    assert.ok(node && Object.hasOwn(node, key), `unresolved reference: ${value.$ref}`);
-    return node[key];
-  }, api);
-  return resolve(api, target);
-}
+const { resolve, validate, schemaKeywords } = require('./validate');
 
 function operations(api) {
   return Object.entries(api.paths).flatMap(([route, item]) =>
@@ -123,53 +115,6 @@ test('isolates personal detail and exposes enough snapshot data for explicit act
 
 // A deliberately bounded validator for the OpenAPI 3.0 Schema Object subset
 // used by this contract. Unknown keywords fail closed; this is not an OAS parser.
-const schemaKeywords = new Set([
-  '$ref', 'type', 'description', 'nullable', 'enum', 'properties', 'required',
-  'additionalProperties', 'items', 'minItems', 'maxItems', 'uniqueItems',
-  'minimum', 'maximum', 'minLength', 'maxLength', 'minProperties',
-  'pattern', 'format', 'default',
-]);
-
-function validate(api, schema, value, location = '$') {
-  schema = resolve(api, schema);
-  for (const key of Object.keys(schema)) {
-    assert.ok(schemaKeywords.has(key), `${location}: unsupported schema keyword ${key}`);
-  }
-  if (value === null) {
-    assert.equal(schema.nullable, true, `${location}: null is not permitted`);
-    if (schema.enum) assert.ok(schema.enum.includes(null), `${location}: null not in enum`);
-    return;
-  }
-  const type = Array.isArray(value) ? 'array' : typeof value;
-  assert.ok(schema.type === type || (schema.type === 'integer' && Number.isInteger(value)),
-    `${location}: expected ${schema.type}, got ${type}`);
-  if (schema.enum) assert.ok(schema.enum.includes(value), `${location}: unexpected enum value ${value}`);
-  if (schema.type === 'object') {
-    for (const key of schema.required || []) assert.ok(Object.hasOwn(value, key), `${location}: missing ${key}`);
-    if (schema.minProperties !== undefined) assert.ok(Object.keys(value).length >= schema.minProperties, `${location}: too few properties`);
-    for (const [key, entry] of Object.entries(value)) {
-      if (schema.properties?.[key]) validate(api, schema.properties[key], entry, `${location}.${key}`);
-      else assert.notEqual(schema.additionalProperties, false, `${location}: unexpected property ${key}`);
-    }
-  }
-  if (schema.type === 'array') {
-    if (schema.minItems !== undefined) assert.ok(value.length >= schema.minItems, `${location}: too few items`);
-    if (schema.maxItems !== undefined) assert.ok(value.length <= schema.maxItems, `${location}: too many items`);
-    if (schema.uniqueItems) assert.equal(new Set(value.map(x => JSON.stringify(x))).size, value.length, `${location}: duplicate items`);
-    value.forEach((entry, index) => validate(api, schema.items, entry, `${location}[${index}]`));
-  }
-  if (typeof value === 'string') {
-    if (schema.minLength !== undefined) assert.ok(value.length >= schema.minLength, `${location}: string too short`);
-    if (schema.maxLength !== undefined) assert.ok(value.length <= schema.maxLength, `${location}: string too long`);
-    if (schema.pattern) assert.match(value, new RegExp(schema.pattern), `${location}: pattern mismatch`);
-    if (schema.format === 'date-time') assert.ok(!Number.isNaN(Date.parse(value)), `${location}: invalid timestamp`);
-  }
-  if (typeof value === 'number') {
-    if (schema.minimum !== undefined) assert.ok(value >= schema.minimum, `${location}: below minimum`);
-    if (schema.maximum !== undefined) assert.ok(value <= schema.maximum, `${location}: above maximum`);
-  }
-}
-
 test('all request, response, parameter and header examples conform to their declared schemas', () => {
   const api = readContract();
   let checked = 0;
@@ -369,4 +314,9 @@ test('pending order lines can expose unknown SKU and quantity without inventing 
   validate(api, s.OrderLine.properties.ordered_units, 2);
   assert.throws(() => validate(api, s.OrderLine.properties.ordered_units, -1));
   assert.throws(() => validate(api, s.OrderLine.properties.ordered_units, 0.5));
+});
+
+test('pending orders do not need a fabricated monetary total', () => {
+  const api = readContract();
+  validate(api, api.components.schemas.OrderSummary.properties.total, null);
 });
