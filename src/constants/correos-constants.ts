@@ -52,12 +52,24 @@ export const CORREOS_CUSTOMS_DATA_CONSTANTS = {
  * Constantes del destinatario
  */
 export const CORREOS_ADDRESSEE_CONSTANTS = {
-  /** Código de país por defecto: España */
-  COUNTRY: "ESP",
-
   /** Idioma por defecto: Español */
   LANGUAGE: "spa",
 } as const;
+
+/**
+ * Países de destino admitidos: ISO alfa-2 (Medusa) a código ISO alfa-3 (Correos)
+ * y prefijo telefónico internacional.
+ */
+export const CORREOS_DESTINATION_COUNTRIES = {
+  es: { iso3: "ESP", phonePrefix: "34" },
+  fr: { iso3: "FRA", phonePrefix: "33" },
+  it: { iso3: "ITA", phonePrefix: "39" },
+  pt: { iso3: "PRT", phonePrefix: "351" },
+  de: { iso3: "DEU", phonePrefix: "49" },
+} as const;
+
+export type CorreosDestinationCountry =
+  keyof typeof CORREOS_DESTINATION_COUNTRIES;
 
 /**
  * Constantes del remitente - Accesorios Cartago SLU

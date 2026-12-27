@@ -1,6 +1,7 @@
 import { MedusaRequest, MedusaResponse } from "@medusajs/medusa";
 import { NextFunction } from "express";
 import {
+  getNifCifRequiredMessage,
   isNifCifMissingForCart,
   NifCifCart,
 } from "../../utils/nif-cif-requirement";
@@ -43,8 +44,7 @@ export async function requireNifCifOnPaymentSession(
     res.status(400).json({
       type: "not_allowed",
       code: NIF_CIF_REQUIRED_CODE,
-      message:
-        "A NIF/CIF is required on the shipping or billing address for orders of €400 or more.",
+      message: getNifCifRequiredMessage(cart),
     });
     return;
   }

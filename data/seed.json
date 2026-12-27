@@ -19,7 +19,7 @@
       "payment_providers": ["stripe", "stripe-bizum", "paypal"],
       "shipping_providers": ["manual"],
       "fulfillment_providers": ["manual"],
-      "countries": ["es", "fr", "it", "pt"]
+      "countries": ["es", "fr", "it", "pt", "de"]
     }
   ],
   "shipping_options": [

@@ -21,6 +21,7 @@ export interface OrderPlacedNotificationTemplateData {
     email: string;
     phone?: string;
     nif_cif?: string;
+    nif_cif_label?: string;
   };
   shipping_address: string;
   billing_address?: string;
@@ -112,6 +113,7 @@ class OrderPlacedNotificationService extends OrderNotificationBase {
           email: order.email,
           phone: order.shipping_address?.phone,
           nif_cif: invoiceOrder.getCustomerNifCif(),
+          nif_cif_label: invoiceOrder.getCustomerNifCifLabel(),
         },
         shipping_address: formatAddress(order.shipping_address),
         billing_address: formatAddress(order.billing_address),

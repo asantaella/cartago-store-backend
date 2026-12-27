@@ -165,7 +165,7 @@
 
         {% if customer.nif_cif %}
         <tr class="row">
-          <td class="info-label">NIF/CIF:</td>
+          <td class="info-label">{% if customer.nif_cif_label %}{{ customer.nif_cif_label }}{% else %}NIF/CIF{% endif %}:</td>
           <td class="info-value">{{ customer.nif_cif }}</td>
         </tr>
         {% endif %}

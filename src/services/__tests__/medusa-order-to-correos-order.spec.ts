@@ -316,7 +316,7 @@ describe("MedusaOrderToCorreosOrderMapper", () => {
       expect(addressee.address).toBe("Calle Mayor 10");
       expect(addressee.locality).toBe("Madrid");
       expect(addressee.cp).toBe("28001");
-      expect(addressee.country).toBe(CORREOS_ADDRESSEE_CONSTANTS.COUNTRY);
+      expect(addressee.country).toBe("ESP");
       expect(addressee.language).toBe(CORREOS_ADDRESSEE_CONSTANTS.LANGUAGE);
       expect(addressee.email).toBe("cliente@example.com");
     });
@@ -403,7 +403,7 @@ describe("MedusaOrderToCorreosOrderMapper", () => {
       expect(result.shipments[0].addressee.smsNumber).toBe("");
     });
 
-    it("does NOT treat +34-prefixed ES numbers as mobile (isMobilePhone strips +, leaving 34…) ", () => {
+    it("strips the +34 prefix from ES mobiles", () => {
       const result = mapper.transform(
         buildMockOrder({
           shipping_address: {
@@ -413,11 +413,10 @@ describe("MedusaOrderToCorreosOrderMapper", () => {
           },
         }),
       );
-      // isMobilePhone("+34612345678", "ES") → strips + → "34612345678" → doesn't start with 6|7
-      expect(result.shipments[0].addressee.smsNumber).toBe("");
+      expect(result.shipments[0].addressee.smsNumber).toBe("612345678");
     });
 
-    it("does NOT treat +351-prefixed PT numbers as mobile (isMobilePhone strips +, leaving 351…)", () => {
+    it("strips the +351 prefix from PT mobiles", () => {
       const result = mapper.transform(
         buildMockOrder({
           shipping_address: {
@@ -427,7 +426,7 @@ describe("MedusaOrderToCorreosOrderMapper", () => {
           },
         }),
       );
-      expect(result.shipments[0].addressee.smsNumber).toBe("");
+      expect(result.shipments[0].addressee.smsNumber).toBe("911234567");
     });
 
     it("accepts national-format mobile number with spaces for smsNumber", () => {
@@ -441,7 +440,7 @@ describe("MedusaOrderToCorreosOrderMapper", () => {
         }),
       );
       // isMobilePhone normalizes spaces → "612345678" → valid ES mobile
-      // sanitizePhoneNumber removes +XX (none) and spaces → "612345678"
+      // toSmsNumber removes spaces and the country prefix (none) → "612345678"
       expect(result.shipments[0].addressee.smsNumber).toBe("612345678");
     });
   });
@@ -549,6 +548,111 @@ describe("MedusaOrderToCorreosOrderMapper", () => {
       );
       expect(pc.invoiceNumber).toBe("");
       expect(pc.licenseNumber).toBe("");
+    });
+  });
+
+  // ────────────────────────────────────────────────────────────────────────
+  // Destination countries
+  // ────────────────────────────────────────────────────────────────────────
+
+  describe("destination countries", () => {
+    const SERVICE_VARS = [
+      "CORREOS_INTERNATIONAL_PRODUCT",
+      "CORREOS_INTERNATIONAL_DELIVERY_METHOD",
+    ];
+    let warn: jest.SpyInstance;
+
+    beforeEach(() => {
+      warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+    });
+
+    afterEach(() => {
+      warn.mockRestore();
+      SERVICE_VARS.forEach((key) => delete process.env[key]);
+    });
+
+    function shipmentFor(address: Record<string, unknown>) {
+      const order = createDefaultOrder();
+      Object.assign(order.shipping_address, address);
+      return new MedusaOrderToCorreosOrderMapper().transform(order).shipments[0];
+    }
+
+    it.each([
+      ["es", "ESP", "28001", "", "28"],
+      ["FR", "FRA", "", "28001", "28"],
+      ["it", "ITA", "", "28001", "28"],
+      ["Pt", "PRT", "28001", "", "28"],
+      ["de", "DEU", "", "28001", ""],
+    ])("maps %s to %s", (code, country, cp, zip, province) => {
+      const { addressee } = shipmentFor({ country_code: code });
+
+      expect(addressee).toMatchObject({ country, cp, zip, province });
+    });
+
+    it.each([undefined, null, ""])("throws when country is %p", (code) => {
+      expect(() => shipmentFor({ country_code: code })).toThrow(
+        "must have a country code",
+      );
+    });
+
+    it.each(["gb", "us", "constructor"])("throws for unsupported %s", (code) => {
+      expect(() => shipmentFor({ country_code: code })).toThrow(
+        "Unsupported shipping country",
+      );
+    });
+
+    it("uses the international service outside Spain only", () => {
+      process.env.CORREOS_INTERNATIONAL_PRODUCT = "TEST_PRODUCT";
+      process.env.CORREOS_INTERNATIONAL_DELIVERY_METHOD = "TEST_METHOD";
+
+      expect(shipmentFor({ country_code: "de" })).toMatchObject({
+        product: "TEST_PRODUCT",
+        deliveryMethod: "TEST_METHOD",
+      });
+      expect(shipmentFor({ country_code: "es" })).toMatchObject({
+        product: "PAFXB",
+        deliveryMethod: "DOUAOF",
+      });
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it("falls back to the national service with a warning free of personal data", () => {
+      expect(shipmentFor({ country_code: "fr" })).toMatchObject({
+        product: "PAFXB",
+        deliveryMethod: "DOUAOF",
+      });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0].join(" ")).toContain("FRA");
+      expect(warn.mock.calls[0].join(" ")).not.toMatch(
+        /Juan|Pérez|612345678|cliente@|Calle|28001/,
+      );
+    });
+
+    it.each(SERVICE_VARS)("rejects a partial config with only %s", (key) => {
+      process.env[key] = "TEST";
+
+      expect(() => shipmentFor({ country_code: "it" })).toThrow(
+        "Incomplete Correos configuration",
+      );
+      expect(shipmentFor({ country_code: "es" }).product).toBe("PAFXB");
+    });
+
+    it.each([
+      ["pt", "+351 911 234 567", "911234567"],
+      ["pt", "00351911234567", "911234567"],
+      ["de", "+49 170 1234567", ""],
+      ["de", "004915112345678", ""],
+      ["de", "0170 1234567", ""],
+      ["de", "+49 30 1234567", ""],
+      ["fr", "+33 612345678", "612345678"],
+      ["it", "+39 312345678", "312345678"],
+      ["es", "+33612345678", ""],
+      ["es", null, ""],
+    ])("builds smsNumber for %s %s", (code, phone, sms) => {
+      const { addressee } = shipmentFor({ country_code: code, phone });
+
+      expect(addressee.smsNumber).toBe(sms);
+      expect(addressee.contactPhone).toBe(phone || "");
     });
   });
 });

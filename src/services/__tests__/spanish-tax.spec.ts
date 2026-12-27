@@ -49,4 +49,16 @@ describe("SpanishTaxService", () => {
     expect(taxLines[0]?.name).toBe("IVA 21%");
     expect(taxLines[1]?.name).toBe("IVA Envío 21%");
   });
+
+  it("applies 21% IVA to German shipping addresses", async () => {
+    const taxLines = await service.getTaxLines(
+      [{ item: { id: "item_1", unit_price: 121 } } as any],
+      [{ shipping_method: { id: "ship_1", price: 121 } } as any],
+      {
+        shipping_address: { country_code: "de", postal_code: "35001" },
+      } as any,
+    );
+
+    expect(taxLines.map((line) => line.rate)).toEqual([21, 21]);
+  });
 });
