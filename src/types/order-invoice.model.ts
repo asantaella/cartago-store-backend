@@ -1,5 +1,6 @@
 import { Order } from "@medusajs/medusa";
 import { formatMoney } from "../utils/format-utils";
+import { getNifCifLabel, NifCifLabel } from "../utils/nif-cif-label";
 
 export type InvoiceMode = "invoice" | "receipt";
 export type CountryLabelOptions = { preferMetadataCountryCode?: boolean };
@@ -29,6 +30,13 @@ export class OrderInvoice {
       (this.order?.billing_address?.metadata?.nif_cif as string) ||
       "-"
     );
+  }
+
+  /**
+   * Etiqueta del documento fiscal según el país de facturación
+   */
+  public getCustomerNifCifLabel(): NifCifLabel {
+    return getNifCifLabel(this.order?.billing_address?.country_code);
   }
 
   /**

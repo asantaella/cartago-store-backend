@@ -58,6 +58,22 @@ describe("requireNifCifOnPaymentSession", () => {
     expect(next).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["es", "El NIF/CIF es obligatorio para pedidos iguales o superiores a 400 €."],
+    ["de", "La identificación fiscal es obligatoria para pedidos iguales o superiores a 400 €."],
+  ])("words the rejection after the billing country %s", async (country_code, message) => {
+    const { req, res, next } = setup(
+      makeCart({
+        shipping_address: { country_code: "pt", metadata: {} },
+        billing_address: { country_code, metadata: {} },
+      }),
+    );
+
+    await requireNifCifOnPaymentSession(req, res, next);
+
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ message }));
+  });
+
   it("uses the nif_cif_required error code", () => {
     expect(NIF_CIF_REQUIRED_CODE).toBe("nif_cif_required");
   });

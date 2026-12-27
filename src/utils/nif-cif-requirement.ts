@@ -8,7 +8,10 @@
  * Medusa v1 carts have no `currency_code`; the currency lives on the region.
  */
 
+import { getNifCifLabel } from "./nif-cif-label";
+
 type NifCifAddress = {
+  country_code?: string | null;
   metadata?: { nif_cif?: unknown } | null;
 };
 
@@ -41,4 +44,14 @@ export function isNifCifMissingForCart(
   cart: NifCifCart | null | undefined
 ): boolean {
   return !!cart && isNifCifRequiredByCartTotal(cart) && !hasNifCif(cart);
+}
+
+export function getNifCifRequiredMessage(cart: NifCifCart): string {
+  const label = getNifCifLabel(cart.billing_address?.country_code);
+  const subject =
+    label === "NIF/CIF"
+      ? "El NIF/CIF es obligatorio"
+      : "La identificación fiscal es obligatoria";
+
+  return `${subject} para pedidos iguales o superiores a 400 €.`;
 }

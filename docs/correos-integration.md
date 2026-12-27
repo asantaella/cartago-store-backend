@@ -40,6 +40,18 @@ CORREOS_DELIVERY_METHOD=DOUAOF
 CORREOS_ADMISSION_PROVINCE=30
 ```
 
+### Variables opcionales para envíos fuera de España (FR, IT, PT, DE)
+
+```bash
+# Códigos a confirmar con Correos; no hay valores por defecto
+CORREOS_INTERNATIONAL_PRODUCT=
+CORREOS_INTERNATIONAL_DELIVERY_METHOD=
+```
+
+- Las dos definidas: se usan en los destinos distintos de España.
+- Ninguna definida: se usan `CORREOS_PRODUCT` y `CORREOS_DELIVERY_METHOD` y se registra un aviso.
+- Solo una definida: el pre-registro de un destino internacional falla por configuración incompleta. España no se ve afectada.
+
 ## Mapper: MedusaOrderToCorreosOrderMapper
 
 ### Uso Básico
@@ -80,11 +92,14 @@ El mapper realiza los siguientes mapeos:
 | `shipping_address.last_name`                      | `addressee.lastName1`    |                     |
 | `shipping_address.address_1`                      | `addressee.address`      |                     |
 | `shipping_address.city`                           | `addressee.locality`     |                     |
-| `shipping_address.metadata.address_province_code` | `addressee.province`     | Código de 2 dígitos |
-| `shipping_address.postal_code`                    | `addressee.cp`           |                     |
+| `shipping_address.metadata.address_province_code` | `addressee.province`     | Vacío para DE       |
+| `shipping_address.postal_code`                    | `addressee.cp` / `zip`   | ES, PT / FR, IT, DE |
+| `shipping_address.country_code`                   | `addressee.country`      | ISO alfa-3          |
 | `shipping_address.phone`                          | `addressee.contactPhone` |                     |
-| `shipping_address.phone`                          | `addressee.smsNumber`    |                     |
+| `shipping_address.phone`                          | `addressee.smsNumber`    | Móvil sin prefijo   |
 | `order.email`                                     | `addressee.email`        |                     |
+
+**SMS en Alemania:** para DE, `smsNumber` va siempre vacío hasta que Correos confirme el formato de los móviles alemanes (10 u 11 cifras). `contactPhone` lleva el teléfono completo.
 
 ### Validaciones
 
@@ -92,7 +107,8 @@ El mapper valida:
 
 1. **Variables de entorno**: Verifica que todas las variables requeridas estén configuradas
 2. **Pedido completo**: El pedido debe tener dirección de envío e items
-3. **Estructura de datos**: Valida que la estructura del pedido sea correcta
+3. **País de destino**: ES, FR, IT, PT o DE; si falta o es otro, error (no se asume España)
+4. **Estructura de datos**: Valida que la estructura del pedido sea correcta
 
 Si alguna validación falla, el mapper lanza un `Error` con un mensaje descriptivo.
 
@@ -186,7 +202,6 @@ Las siguientes constantes están definidas en `correos-constants.ts`:
 
 ### Destinatario
 
-- `COUNTRY`: "ESP"
 - `LANGUAGE`: "spa"
 
 ### Remitente (Accesorios Cartago SLU)

@@ -157,7 +157,7 @@
         </tr>
         {{#if customer.nif_cif}}
           <tr>
-            <td class="info-label">NIF/CIF:</td>
+            <td class="info-label">{{#if customer.nif_cif_label}}{{customer.nif_cif_label}}{{else}}NIF/CIF{{/if}}:</td>
             <td class="info-value">{{customer.nif_cif}}</td>
           </tr>
         {{/if}}

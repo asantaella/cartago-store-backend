@@ -106,6 +106,13 @@ describe("phone-utils", () => {
       });
     });
 
+    describe("Germany", () => {
+      it.each(["15112345678", "1701234567", "01701234567"])(
+        "rejects %s until Correos confirms German SMS",
+        (phone) => expect(isMobilePhone(phone, "DE")).toBe(false),
+      );
+    });
+
     // ── Italy (IT) ────────────────────────────────────────────────────────
 
     describe("IT (Italy)", () => {

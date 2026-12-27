@@ -238,7 +238,7 @@ class InvoicePdfGeneratorService extends BaseService {
       ],
       [
         {
-          text: "NIF/CIF:",
+          text: `${orderInvoice.getCustomerNifCifLabel()}:`,
           bold: true,
           alignment: "right",
           margin: [0, 0, 5, 0],
