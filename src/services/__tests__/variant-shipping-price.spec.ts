@@ -79,6 +79,13 @@ describe("VariantShippingPriceService", () => {
       expect(result[1].amount).toBe(2000);
     });
 
+    it("never adds the extra to zero-priced options such as store pickup", () => {
+      const options = [{ amount: 0 }, { amount: 699 }];
+      const result = service.applyExtraToShippingOptions(options, 500);
+      expect(result[0].amount).toBe(0);
+      expect(result[1].amount).toBe(1199);
+    });
+
     it("does not touch options without amount field", () => {
       const options = [{ name: "Free" }];
       const result = service.applyExtraToShippingOptions(options, 500);

@@ -1,6 +1,11 @@
 import { MedusaRequest } from "@medusajs/medusa";
 import { NextFunction } from "express";
 import SpanishTaxService from "../../services/spanish-tax";
+import {
+  FREE_SHIPPING_EXTRA_MARKER,
+  hasFreeShippingDiscount,
+  hasFreeShippingExtraMarker,
+} from "../../utils/free-shipping-extra";
 
 // ============================================================================
 // TIPOS COMUNES
@@ -39,6 +44,7 @@ export type ShippingMethodEntity = {
   subtotal?: number;
   total?: number;
   tax_total?: number;
+  shipping_option?: { amount?: number | null } | null;
   data?: Record<string, unknown> & {
     adjusted_price?: number;
     original_price?: number;
@@ -103,6 +109,7 @@ export type Repository<T> = {
 
 export type TransactionManager = {
   getRepository: <T>(name: string) => Repository<T>;
+  query: (sql: string, params?: unknown[]) => Promise<any[]>;
 };
 
 export type Manager = {
@@ -110,6 +117,7 @@ export type Manager = {
     fn: (transactionalManager: TransactionManager) => Promise<T>,
   ) => Promise<T>;
   getRepository: <T>(name: string) => Repository<T>;
+  query: (sql: string, params?: unknown[]) => Promise<any[]>;
 };
 
 export interface TaxContext {
@@ -311,6 +319,9 @@ export function getLineItemAdjustedDiscount(item: LineItemEntity): number {
 export function getShippingMethodAdjustedPrice(
   method: ShippingMethodEntity,
 ): number {
+  // Free shipping: the persisted price is only the surcharge, already final.
+  if (hasFreeShippingExtraMarker(method)) return method.price;
+
   const dataPrice = method.data?.adjusted_price;
   const shippingExtraTotal = method.data?.shipping_extra_total;
   const currentPrice = method.price;
@@ -1237,6 +1248,108 @@ export async function persistShippingMethodPrice(
  *
  * Requiere que los items se hayan cargado con la relación "items.variant".
  */
+/**
+ * Syncs the variant shipping extra into a persisted shipping method.
+ *
+ * A zero-priced shipping option (e.g. store pickup) never carries the extra.
+ * With a free shipping discount on a paid option the method price is exactly
+ * the extra (never base + extra) and the method is flagged with
+ * FREE_SHIPPING_EXTRA_MARKER so the totals keep it; this is derived from the
+ * extra, not from the current price, because Medusa rewrites the price when
+ * the discount is applied or removed. Without the discount, a stale marker
+ * (Medusa already restored the option amount) is replaced by option + extra.
+ * Requires the "shipping_methods.shipping_option" relation. Returns true when
+ * the method changed.
+ */
+export function syncMethodShippingExtra(
+  method: ShippingMethodEntity,
+  extraTotal: number,
+  hasFreeShipping = false,
+): boolean {
+  if (!method.data) method.data = {};
+
+  const optionAmount = method.shipping_option?.amount;
+  const hadMarker = hasFreeShippingExtraMarker(method);
+  const currentExtra = (method.data.shipping_extra_total as number) ?? 0;
+
+  if (optionAmount === 0) {
+    const stale = hadMarker || currentExtra !== 0;
+    if (!stale) return false;
+    method.price = hadMarker ? 0 : method.price - currentExtra;
+    method.data.shipping_extra_total = 0;
+    delete method.data[FREE_SHIPPING_EXTRA_MARKER];
+    return true;
+  }
+
+  // A calculated option has no fixed amount (null): it is paid like any other.
+  if (hasFreeShipping) {
+    const wantMarker = extraTotal > 0;
+    if (
+      method.price === extraTotal &&
+      currentExtra === extraTotal &&
+      hadMarker === wantMarker
+    ) {
+      return false;
+    }
+    method.price = extraTotal;
+    method.data.shipping_extra_total = extraTotal;
+    if (wantMarker) method.data[FREE_SHIPPING_EXTRA_MARKER] = true;
+    else delete method.data[FREE_SHIPPING_EXTRA_MARKER];
+    return true;
+  }
+
+  if (hadMarker) {
+    const base =
+      typeof optionAmount === "number" ? optionAmount : method.price;
+    method.price = base + extraTotal;
+    method.data.shipping_extra_total = extraTotal;
+    delete method.data[FREE_SHIPPING_EXTRA_MARKER];
+    return true;
+  }
+
+  if (currentExtra === extraTotal) return false;
+
+  method.price = method.price - currentExtra + extraTotal;
+  method.data.shipping_extra_total = extraTotal;
+  return true;
+}
+
+export type ShippingExtraChange = {
+  method: ShippingMethodEntity;
+  before: { price: number; data: Record<string, unknown> };
+};
+
+/**
+ * Syncs the cart surcharge into its shipping methods and returns the changed
+ * ones. The surcharge is a cart amount: it is carried once, by the first paid
+ * method (by id, so the choice is stable); further paid methods carry none and
+ * zero-priced ones (pickup) never do. Requires the "shipping_methods.shipping_option"
+ * and "discounts.rule" relations.
+ */
+export function syncCartShippingExtra(cart: CartEntity): ShippingExtraChange[] {
+  const methods = [...(cart.shipping_methods ?? [])].sort((a, b) =>
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+  );
+  const carrier = methods.find((m) => m.shipping_option?.amount !== 0);
+  const extraTotal = calculateShippingExtra(cart);
+  const hasFreeShipping = cartHasFreeShipping(cart);
+  const changes: ShippingExtraChange[] = [];
+
+  for (const method of methods) {
+    const before = { price: method.price, data: { ...(method.data ?? {}) } };
+    const extra = method === carrier ? extraTotal : 0;
+    if (syncMethodShippingExtra(method, extra, hasFreeShipping)) {
+      changes.push({ method, before });
+    }
+  }
+  return changes;
+}
+
+/** Store carts only: draft orders keep the native free shipping behaviour. */
+export function cartHasFreeShipping(cart: CartEntity): boolean {
+  return cart.type !== "draft_order" && hasFreeShippingDiscount(cart.discounts);
+}
+
 export function calculateShippingExtra(cart: CartEntity): number {
   if (!Array.isArray(cart.items) || cart.items.length === 0) return 0;
 
@@ -1245,4 +1358,111 @@ export function calculateShippingExtra(cart: CartEntity): number {
     if (typeof extra !== "number" || extra <= 0) return sum;
     return sum + extra * (item.quantity || 1);
   }, 0);
+}
+
+type NewTotalsLike = {
+  getGiftCardableAmount: (input: {
+    gift_cards_taxable?: boolean;
+    subtotal: number;
+    shipping_total: number;
+    discount_total: number;
+    tax_total: number;
+  }) => number;
+  getGiftCardTotals: (
+    amount: number,
+    input: { region?: unknown; giftCards?: unknown[] },
+  ) => Promise<{ total: number; tax_total: number }>;
+};
+
+/**
+ * The gift cards cover what the cart costs once its prices are the zone's, not
+ * what it cost before: same native calculation on the new amounts, then the
+ * total again.
+ */
+async function applyGiftCardsToCart(
+  cart: CartEntity,
+  newTotals: NewTotalsLike | undefined,
+): Promise<void> {
+  const giftCards = (cart as { gift_cards?: unknown[] }).gift_cards;
+  if (!newTotals || !Array.isArray(giftCards) || giftCards.length === 0) return;
+
+  const giftCardable = newTotals.getGiftCardableAmount({
+    gift_cards_taxable: (cart.region as { gift_cards_taxable?: boolean })
+      ?.gift_cards_taxable,
+    subtotal: cart.subtotal || 0,
+    discount_total: cart.discount_total || 0,
+    shipping_total: cart.shipping_total || 0,
+    tax_total: cart.tax_total || 0,
+  });
+  const totals = await newTotals.getGiftCardTotals(giftCardable, {
+    region: cart.region,
+    giftCards,
+  });
+  cart.gift_card_total = totals.total || 0;
+  cart.gift_card_tax_total = totals.tax_total || 0;
+  cart.total =
+    (cart.subtotal || 0) +
+    (cart.shipping_total || 0) +
+    (cart.tax_total || 0) -
+    ((cart.gift_card_total || 0) +
+      (cart.discount_total || 0) +
+      (cart.gift_card_tax_total || 0));
+}
+
+/**
+ * A presentation (zone prices, gift cards) is shown only while it agrees with
+ * the selected payment session: the response must never show a total other
+ * than the one that session will charge. If it would, the cart is left as
+ * persisted (what the session was started on) until the next settle fixes both.
+ */
+export function keepingSessionAgreement(
+  cart: CartEntity,
+  present: () => Promise<void> | void,
+): Promise<void> | void {
+  let original: Record<string, unknown>;
+  try {
+    // What the response carries is what is JSON; entities hold functions that
+    // structuredClone refuses.
+    original = JSON.parse(JSON.stringify(cart)) as Record<string, unknown>;
+  } catch {
+    return present();
+  }
+  const check = () => {
+    const selected = (
+      cart as { payment_sessions?: Array<{ is_selected?: boolean; amount?: number | null }> }
+    ).payment_sessions?.find(
+      (session) => session.is_selected === true && typeof session.amount === "number",
+    );
+    if (!selected || selected.amount === cart.total) return;
+    for (const key of Object.keys(cart)) delete (cart as Record<string, unknown>)[key];
+    Object.assign(cart, original);
+  };
+  const pending = present();
+  if (pending) return pending.then(check);
+  check();
+}
+
+/**
+ * How a cart is shown in a tax-exempt zone (in memory only, nothing is
+ * written): zone prices and totals, gift cards on the new total. Synchronous
+ * unless there are gift cards to recalculate.
+ */
+export function presentCartForTaxZone(
+  req: MedusaRequest,
+  cart: CartEntity,
+  taxContext: TaxContext,
+): Promise<void> | void {
+  if (!taxContext.isTaxExempt) return;
+  return keepingSessionAgreement(cart, () => {
+    applyTaxExemptTransformations(cart, taxContext);
+    const giftCards = (cart as { gift_cards?: unknown[] }).gift_cards;
+    // Draft orders keep their native gift card totals.
+    if (cart.type === "draft_order" || !giftCards?.length) return;
+    return applyGiftCardsToCart(
+      cart,
+      req.scope.resolve("newTotalsService") as NewTotalsLike,
+    ).catch((error) =>
+      logError("Could not recalculate the gift cards of the cart", error),
+    );
+  });
 }

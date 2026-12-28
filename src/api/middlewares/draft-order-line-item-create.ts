@@ -3,7 +3,8 @@ import { NextFunction } from "express";
 import { cleanResponseData } from "@medusajs/medusa/dist/utils/clean-response-data";
 import DraftOrderPricingService from "../../services/draft-order-pricing";
 import ShippingSurchargeService from "../../services/shipping-surcharge";
-import { applyExplicitLineItemPrice } from "./cart-pricing-helpers";
+import { applyRequestedUnitPrice } from "./catalog-gross-price";
+import { saveCartKeepingPaymentSessions } from "./cart-persistence";
 
 /**
  * Adds a line item to a draft order without using CartService.addOrUpdateLineItems.
@@ -133,7 +134,16 @@ export async function handleDraftOrderLineItemCreation(
           unit_price,
         });
       if (unit_price !== undefined) {
-        applyExplicitLineItemPrice(line, unit_price);
+        await applyRequestedUnitPrice(
+          line,
+          unit_price,
+          req.scope.resolve("pricingService").withTransaction(tm),
+          draft.cart.region_id,
+          spanishTaxService.isTaxExemptAddress(
+            draft.cart.shipping_address?.country_code ?? "",
+            draft.cart.shipping_address?.postal_code,
+          ),
+        );
       }
 
       const existingItem = (draft.cart.items || []).find(
@@ -149,9 +159,12 @@ export async function handleDraftOrderLineItemCreation(
           quantity: existingItem.quantity + quantity,
         };
         if (unit_price !== undefined) {
-          applyExplicitLineItemPrice(existingItem, unit_price);
-          update.unit_price = existingItem.unit_price;
-          update.metadata = existingItem.metadata;
+          // Reuse the price decided for the generated line (catalog or manual).
+          update.unit_price = line.unit_price;
+          update.metadata = { ...existingItem.metadata, ...line.metadata };
+          if (line.includes_tax !== undefined) {
+            update.includes_tax = line.includes_tax;
+          }
         }
         await lineItemServiceTx.update(existingItem.id, update);
       } else {
@@ -190,7 +203,7 @@ export async function handleDraftOrderLineItemCreation(
       if (cart.shipping_methods?.length) {
         await tm.getRepository("ShippingMethod").save(cart.shipping_methods);
       }
-      await tm.getRepository("Cart").save(cart);
+      await saveCartKeepingPaymentSessions(tm, cart);
       draft.cart = cart;
 
       return draft;

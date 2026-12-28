@@ -76,6 +76,7 @@ function makeRequest(body: any) {
       if (name === "Cart") return cartRepository;
       return {
         create: jest.fn((items: any[]) => items),
+        find: jest.fn().mockResolvedValue([]),
         remove: jest.fn(),
         save: jest.fn(),
       };
@@ -95,6 +96,14 @@ function makeRequest(body: any) {
           };
         }
         if (name === "lineItemService") return lineItemService;
+        if (name === "pricingService") {
+          // No tax-inclusive catalog price: the price sent is a manual one.
+          const pricingService = {
+            withTransaction: () => pricingService,
+            getProductVariantsPricing: jest.fn().mockResolvedValue({}),
+          };
+          return pricingService;
+        }
         if (name === "cartService") {
           return {
             withTransaction: () => ({

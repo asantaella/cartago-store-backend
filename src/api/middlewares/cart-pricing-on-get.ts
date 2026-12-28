@@ -3,20 +3,22 @@ import { MedusaRequest } from "@medusajs/medusa";
 import {
   extractCartFromBody,
   applyStandardPricingRestoration,
-  applyTaxExemptTransformations,
   resolveSpanishTaxService,
-  resolveManager,
   getTaxContext,
   hasStaleStandardPricing,
   log,
-  safeJsonTransform,
+  logError,
+  keepingSessionAgreement,
+  presentCartForTaxZone,
 } from "./cart-pricing-helpers";
-import { adjustCartPricesInDb } from "./cart-pricing-db-update";
-
 
 /**
  * Middleware que recalcula los precios del carrito en las respuestas GET
- * según el código postal de la dirección de envío para zonas con tax 0%
+ * según el código postal de la dirección de envío para zonas con tax 0%.
+ *
+ * Una lectura no escribe precios ni llama al proveedor de pago: solo calcula
+ * la respuesta sobre lo persistido. Los precios se fijan al mutar el carrito,
+ * antes de abrir una sesión de pago y al completar (adjustCartPricesInDb).
  */
 export async function adjustCartPricingOnGet(
   req: MedusaRequest,
@@ -31,64 +33,44 @@ export async function adjustCartPricingOnGet(
       return originalJson(body);
     }
 
-    const transform = safeJsonTransform((responseBody: unknown) => {
-      const { cart, isDraftOrder } = extractCartFromBody(responseBody);
-
-      log(
-        `GET intercepted - isDraftOrder=${isDraftOrder}, cart=${
-          cart?.id || "null"
-        }`,
-      );
-
-      if (!cart) {
-        return responseBody;
+    try {
+      const pending = present(req, body, spanishTaxService);
+      if (pending) {
+        pending.finally(() => originalJson(body));
+        return res as unknown as Response;
       }
-
-      const taxContext = getTaxContext(cart, spanishTaxService);
-
-      if (!taxContext) {
-        log(`GET cart ${cart.id} - no postal code, skipping`);
-        return responseBody;
-      }
-
-      log(
-        `GET ${isDraftOrder ? "draft_order" : "cart"} ${cart.id} - ` +
-          `postal=${taxContext.postalCode} isTaxExempt=${taxContext.isTaxExempt} ` +
-          `territory=${taxContext.territoryType}`,
-      );
-
-      const manager = resolveManager(req);
-
-      if (!taxContext.isTaxExempt) {
-        if (hasStaleStandardPricing(cart)) {
-          applyStandardPricingRestoration(cart, taxContext);
-
-          if (manager && !isDraftOrder && cart.id) {
-            adjustCartPricesInDb(manager, cart.id, taxContext).catch((err) =>
-              log(
-                `Background standard DB restore error for cart ${cart.id}: ${err}`,
-              ),
-            );
-          }
-        }
-
-        return responseBody;
-      }
-
-      applyTaxExemptTransformations(cart, taxContext);
-
-      // FIRE AND FORGET: Sincronizar DB en segundo plano SOLO si es tax-exempt
-      if (manager && !isDraftOrder && cart.id && taxContext.isTaxExempt) {
-        adjustCartPricesInDb(manager, cart.id, taxContext).catch((err) =>
-          log(`Background DB Sync Error for cart ${cart.id}: ${err}`),
-        );
-      }
-
-      return responseBody;
-    }, "adjustCartPricingOnGet");
-
-    return originalJson(transform(body));
+    } catch (error) {
+      logError("Error in adjustCartPricingOnGet", error);
+    }
+    return originalJson(body);
   };
 
   next();
+}
+
+function present(
+  req: MedusaRequest,
+  body: unknown,
+  spanishTaxService: NonNullable<ReturnType<typeof resolveSpanishTaxService>>,
+): Promise<void> | void {
+  const { cart, isDraftOrder } = extractCartFromBody(body);
+  log(`GET intercepted - isDraftOrder=${isDraftOrder}, cart=${cart?.id || "null"}`);
+  if (!cart) return;
+
+  const taxContext = getTaxContext(cart, spanishTaxService);
+  if (!taxContext) {
+    log(`GET cart ${cart.id} - no postal code, skipping`);
+    return;
+  }
+
+  log(
+    `GET ${isDraftOrder ? "draft_order" : "cart"} ${cart.id} - ` +
+      `postal=${taxContext.postalCode} isTaxExempt=${taxContext.isTaxExempt} ` +
+      `territory=${taxContext.territoryType}`,
+  );
+
+  if (taxContext.isTaxExempt) return presentCartForTaxZone(req, cart, taxContext);
+  if (hasStaleStandardPricing(cart)) {
+    keepingSessionAgreement(cart, () => applyStandardPricingRestoration(cart, taxContext));
+  }
 }

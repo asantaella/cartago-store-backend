@@ -1,25 +1,53 @@
 import { MedusaRequest } from "@medusajs/medusa";
+import { MedusaError } from "@medusajs/utils";
+import {
+  defaultStoreCartFields,
+  defaultStoreCartRelations,
+} from "@medusajs/medusa/dist/api/routes/store/carts";
+import { cleanResponseData } from "@medusajs/medusa/dist/utils/clean-response-data";
 import { NextFunction, Response } from "express";
 import {
-  applyTaxExemptTransformations,
-  calculateShippingTotal,
   CartEntity,
   extractCartFromBody,
   getTaxContext,
-  loadCartWithRelations,
   log,
   logError,
+  presentCartForTaxZone,
   resolveManager,
   resolveSpanishTaxService,
-  ShippingMethodEntity,
-  TransactionManager,
-  calculateShippingExtra,
-  Manager,
 } from "./cart-pricing-helpers";
+import { adjustCartPricesInDb, SettleResult } from "./cart-pricing-db-update";
+import {
+  cartNotSettled,
+  errorBody,
+  PAYMENT_TOTALS,
+  SESSION_RELATIONS,
+  selectedSessionOf,
+  sessionLagsBehind,
+  sessionOutOfDate,
+  syncSelectedPaymentSession,
+} from "../../utils/cart-payment-sync";
+
+type SettleCart = (cartId: string) => Promise<SettleResult>;
+
+/** Routes that create, select or refresh a payment session. */
+const PAYMENT_SESSION_ROUTE =
+  /\/store\/carts\/[^/?#]+\/payment-session(?:s|-context)?(?:[/?#]|$)/;
 
 /**
- * Middleware independiente para sincronizar el recargo extra de envío
- * derivado de variant.shipping_option_price_extra en respuestas POST/PATCH del cart.
+ * Prices are final before a payment starts, and stay final after every
+ * mutation of the cart:
+ *  - on the routes that create/select/refresh a payment session the cart is
+ *    settled BEFORE the native handler (Medusa reads the cart before opening
+ *    its transaction, so a later write would not reach the session);
+ *  - after any other mutation the cart is settled, the selected payment session
+ *    is brought to the new total (also when the session just lags behind, e.g.
+ *    after a crash) and the response is read again from what was persisted.
+ *
+ * The cart always says what is owed: when the provider does not confirm the
+ * new total, or the prices cannot be settled, the prices stay and the request
+ * answers a recoverable 422 (never a success that hides the difference). The
+ * next mutation, session creation or /complete repairs it.
  */
 export async function adjustCartShippingExtraOnPost(
   req: MedusaRequest,
@@ -27,207 +55,61 @@ export async function adjustCartShippingExtraOnPost(
   next: NextFunction,
 ): Promise<void> {
   try {
-    const cartId = req.params?.id as string | undefined;
-    if (!cartId) {
-      next();
-      return;
-    }
-
     const requestPath = req.originalUrl || req.path || "";
-    const isCompleteEndpoint = /\/store\/carts\/[^/]+\/complete\/?$/.test(
-      requestPath,
-    );
-    if (isCompleteEndpoint) {
+    // The hook is mounted on "/store/carts/*", where Express exposes no ":id"
+    // param, so the id also comes from the URL.
+    const cartId =
+      (req.params?.id as string | undefined) ??
+      /\/store\/carts\/([^/?#]+)/.exec(requestPath)?.[1] ??
+      "";
+    if (/\/store\/carts\/[^/]+\/complete\/?$/.test(requestPath)) {
       next();
       return;
     }
 
     const manager = resolveManager(req);
-    if (!manager) {
+    if (!manager || !cartId) {
       next();
       return;
     }
 
+    const taxService = resolveSpanishTaxService(req);
+    const settle: SettleCart = (id) =>
+      adjustCartPricesInDb(
+        manager,
+        id,
+        (cart) => (taxService ? getTaxContext(cart, taxService) : null),
+        req.scope,
+      );
+
+    if (req.method !== "DELETE" && PAYMENT_SESSION_ROUTE.test(requestPath)) {
+      // A failure here must stop the request: a session must not start on
+      // prices that are not final.
+      const settled = await settle(cartId);
+      if (!settled.closed) await invalidateCartCache(req, cartId);
+    }
+
     const originalJson = res.json.bind(res);
-
+    const fail = (error: MedusaError) => {
+      res.status(422);
+      return originalJson(errorBody(error));
+    };
     res.json = function (body: unknown) {
-      syncCartResponseAfterMutation(req, manager, cartId, body)
-        .then((updatedBody) => originalJson(updatedBody))
+      settleResponse(req, cartId, body, settle)
+        .then((error) => (error ? fail(error) : originalJson(body)))
         .catch((error) => {
-          logError("Error syncing cart shipping extra response", error);
-          return originalJson(body);
+          // The native mutation is already saved: do not answer it as a success.
+          logError("Error settling the cart response", error);
+          return fail(cartNotSettled());
         });
-
       return res as unknown as Response;
     };
 
     next();
   } catch (error) {
     logError("Error in adjustCartShippingExtraOnPost", error);
-    next();
+    next(cartNotSettled());
   }
-}
-
-export async function syncShippingExtraAfterMutation(
-  manager: Manager,
-  cartId: string,
-): Promise<CartEntity | null> {
-  let syncedCart: CartEntity | null = null;
-
-  await manager.transaction(async (tm: TransactionManager) => {
-    const cart = await loadCartWithRelations(tm, cartId, [
-      "items",
-      "items.variant",
-      "shipping_methods",
-      "shipping_address",
-      "region",
-    ]);
-
-    if (
-      !cart ||
-      !Array.isArray(cart.shipping_methods) ||
-      cart.shipping_methods.length === 0
-    ) {
-      syncedCart = cart;
-      return;
-    }
-
-    const extraTotal = calculateShippingExtra(cart);
-    const repo = tm.getRepository<ShippingMethodEntity>("ShippingMethod");
-
-    for (const method of cart.shipping_methods) {
-      if (!method.data) method.data = {};
-
-      const currentExtra = (method.data.shipping_extra_total as number) ?? 0;
-      if (currentExtra === extraTotal) continue;
-
-      const basePrice = method.price - currentExtra;
-      method.price = basePrice + extraTotal;
-      method.data.shipping_extra_total = extraTotal;
-
-      await repo.save(method);
-      log(
-        `Synced shipping extra for method ${method.id}: ` +
-          `extra ${currentExtra} → ${extraTotal} cents, price: ${basePrice + currentExtra} → ${method.price} cents`,
-      );
-    }
-
-    syncedCart = cart;
-  });
-
-  return syncedCart;
-}
-
-export function applyShippingTotalsToCart(cart: CartEntity): void {
-  const taxRate = cart.region?.tax_rate ?? cart.tax_rate ?? 0;
-  const previousShippingTaxTotal = cart.shipping_tax_total || 0;
-  const giftCardTaxTotal = cart.gift_card_tax_total || 0;
-  const itemTaxTotal =
-    cart.item_tax_total ??
-    Math.max(
-      0,
-      (cart.tax_total || 0) - previousShippingTaxTotal + giftCardTaxTotal,
-    );
-
-  let correctedShippingSubtotal = 0;
-  let correctedShippingTaxTotal = 0;
-
-  for (const method of cart.shipping_methods || []) {
-    const methodPrice = method.price || 0;
-    const includesTax = method.includes_tax === true;
-
-    let subtotal = methodPrice;
-    let taxTotal = 0;
-    let total = methodPrice;
-
-    if (includesTax && taxRate > 0) {
-      subtotal = Math.round(methodPrice / (1 + taxRate / 100));
-      taxTotal = methodPrice - subtotal;
-      total = methodPrice;
-    } else {
-      taxTotal = method.tax_total || 0;
-      total = subtotal + taxTotal;
-    }
-
-    method.subtotal = subtotal;
-    method.tax_total = taxTotal;
-    method.total = total;
-
-    correctedShippingSubtotal += subtotal;
-    correctedShippingTaxTotal += taxTotal;
-  }
-
-  cart.shipping_total = correctedShippingSubtotal;
-  cart.shipping_tax_total = correctedShippingTaxTotal;
-  cart.item_tax_total = itemTaxTotal;
-  cart.tax_total = itemTaxTotal + correctedShippingTaxTotal - giftCardTaxTotal;
-  cart.total =
-    (cart.subtotal || 0) +
-    correctedShippingSubtotal +
-    (cart.tax_total || 0) -
-    (cart.discount_total || 0) -
-    (cart.gift_card_total || 0);
-
-  if (Array.isArray(cart.payment_sessions)) {
-    for (const session of cart.payment_sessions) {
-      session.amount = cart.total;
-    }
-  }
-}
-
-export function syncPaymentSessionAmountsWithCartTotal(cart: CartEntity): void {
-  if (!Array.isArray(cart.payment_sessions)) {
-    return;
-  }
-
-  for (const session of cart.payment_sessions) {
-    session.amount = cart.total || 0;
-  }
-}
-
-export function mergeSyncedShippingMethodsIntoCart(
-  cart: CartEntity,
-  syncedCart: CartEntity | null,
-): void {
-  if (!syncedCart || !Array.isArray(syncedCart.shipping_methods)) {
-    return;
-  }
-
-  if (
-    !Array.isArray(cart.shipping_methods) ||
-    cart.shipping_methods.length === 0
-  ) {
-    cart.shipping_methods = syncedCart.shipping_methods;
-    return;
-  }
-
-  const syncedMethodsById = new Map(
-    syncedCart.shipping_methods.map((method) => [method.id, method]),
-  );
-
-  cart.shipping_methods = cart.shipping_methods.map((method) => {
-    const syncedMethod = syncedMethodsById.get(method.id);
-
-    if (!syncedMethod) {
-      return method;
-    }
-
-    const mergedPrice =
-      typeof method.price === "number" &&
-      typeof syncedMethod.price === "number" &&
-      method.price < syncedMethod.price
-        ? method.price
-        : syncedMethod.price;
-
-    return {
-      ...method,
-      price: mergedPrice,
-      data: {
-        ...method.data,
-        ...syncedMethod.data,
-      },
-    };
-  });
 }
 
 export async function invalidateCartCache(
@@ -238,99 +120,155 @@ export async function invalidateCartCache(
     const cacheService = req.scope.resolve("cacheService") as {
       invalidate?: (key: string) => Promise<void>;
     };
-
-    if (cacheService?.invalidate) {
-      await cacheService.invalidate(`cart_${cartId}`);
-      log(`Invalidated cart cache for ${cartId}`);
-    }
+    await cacheService?.invalidate?.(`cart_${cartId}`);
   } catch (error) {
     logError(`Error invalidating cart cache for ${cartId}`, error);
   }
 }
 
-export async function hydrateCartWithShippingExtraResponse(
+/**
+ * Brings the selected payment session to the persisted total when it lags
+ * behind. Returns the recoverable error when the provider did not confirm the
+ * new total (refused it, or could not be asked): the prices are NOT undone,
+ * they are what is owed.
+ */
+async function syncPaymentWithCart(
   req: MedusaRequest,
-  manager: Manager,
   cartId: string,
-  body: unknown,
-  syncPaymentSessions = false,
-): Promise<unknown> {
-  const { cart, isDraftOrder } = extractCartFromBody(body);
-  if (!cart || isDraftOrder) {
-    return body;
-  }
-
-  const responseCartId = cart.id || cartId;
-  if (!responseCartId) {
-    return body;
-  }
-
-  const responseCart = cart;
-  const syncedCart = await syncShippingExtraAfterMutation(
-    manager,
-    responseCartId,
-  );
-  await invalidateCartCache(req, responseCartId);
-
-  mergeSyncedShippingMethodsIntoCart(responseCart, syncedCart);
-
-  const spanishTaxService = resolveSpanishTaxService(req);
-  const taxContext = spanishTaxService
-    ? getTaxContext(responseCart, spanishTaxService)
-    : null;
-
-  if (taxContext?.isTaxExempt) {
-    applyTaxExemptTransformations(responseCart, taxContext);
-  } else {
-    applyShippingTotalsToCart(responseCart);
-  }
-
-  syncPaymentSessionAmountsWithCartTotal(responseCart);
-
-  if (
-    syncPaymentSessions &&
-    Array.isArray(responseCart.payment_sessions) &&
-    responseCart.payment_sessions.length > 0
-  ) {
-    try {
-      const cartService = req.scope.resolve("cartService") as {
-        setPaymentSessions: (cartId: string) => Promise<unknown>;
-      };
-
-      await cartService.setPaymentSessions(responseCartId);
-      await invalidateCartCache(req, responseCartId);
-      syncPaymentSessionAmountsWithCartTotal(responseCart);
-    } catch (error) {
-      logError(
-        `Error syncing payment sessions for cart ${responseCartId}`,
-        error,
-      );
+): Promise<MedusaError | null> {
+  try {
+    const cart = await (
+      req.scope.resolve("cartService") as {
+        retrieveWithTotals: (
+          id: string,
+          config: { relations: string[] },
+          totals: { force_taxes: boolean },
+        ) => Promise<Parameters<typeof selectedSessionOf>[0]>;
+      }
+    ).retrieveWithTotals(cartId, { relations: SESSION_RELATIONS }, PAYMENT_TOTALS);
+    const session = selectedSessionOf(cart);
+    // The session may lag behind after price changes, a crash after the prices
+    // were saved, or an update the provider never confirmed.
+    if (!session || !(await sessionLagsBehind(req.scope, cart, session))) {
+      return null;
     }
-  }
 
-  const bodyRecord = body as Record<string, unknown>;
-  if (bodyRecord.cart) {
-    bodyRecord.cart = responseCart;
-    return bodyRecord;
+    const result = await syncSelectedPaymentSession(req.scope, cartId);
+    if (result.outcome === "rejected" || result.outcome === "unknown") {
+      logError(
+        `Payment provider did not confirm the new amount for cart ${cartId} (${result.outcome})`,
+        result.error,
+      );
+      return sessionOutOfDate();
+    }
+    return null;
+  } catch (error) {
+    logError(`Error syncing the payment session of cart ${cartId}`, error);
+    return sessionOutOfDate();
   }
-
-  if (
-    bodyRecord.draft_order &&
-    typeof bodyRecord.draft_order === "object" &&
-    (bodyRecord.draft_order as Record<string, unknown>).cart
-  ) {
-    (bodyRecord.draft_order as Record<string, unknown>).cart = responseCart;
-    return bodyRecord;
-  }
-
-  return body;
 }
 
-async function syncCartResponseAfterMutation(
+/**
+ * How Medusa reads the cart for the answer of each route. The answer is read
+ * again after the settle, with the same options as the native route: taxes
+ * forced where it forces them (a region with automatic taxes off would
+ * otherwise answer a total without taxes), and the relations it loads.
+ */
+function responseRead(method: string, requestPath: string) {
+  const path = requestPath.split("?")[0].replace(/\/+$/, "");
+  if (/\/taxes$/.test(path)) {
+    return { config: {}, totals: { force_taxes: true }, availability: false };
+  }
+  if (/\/payment-sessions\/[^/]+\/refresh$/.test(path)) {
+    return {
+      config: {
+        relations: [
+          "region",
+          "region.countries",
+          "region.payment_providers",
+          "shipping_methods",
+          "payment_sessions",
+          "shipping_methods.shipping_option",
+        ],
+      },
+      totals: undefined,
+      availability: false,
+    };
+  }
+  if (method === "POST" && /\/payment-sessions$/.test(path)) {
+    return {
+      config: {
+        select: defaultStoreCartFields,
+        relations: [...defaultStoreCartRelations, "region.tax_rates", "customer"],
+      },
+      totals: { force_taxes: true },
+      availability: true,
+    };
+  }
+  return {
+    config: {
+      select: defaultStoreCartFields,
+      relations: defaultStoreCartRelations,
+    },
+    totals: undefined,
+    availability: true,
+  };
+}
+
+/** The cart as Medusa answers it, read again from the persisted state. */
+async function readCartResponse(req: MedusaRequest, cartId: string) {
+  const read = responseRead(req.method, req.originalUrl || req.path || "");
+  const cart = await (
+    req.scope.resolve("cartService") as {
+      retrieveWithTotals: (
+        id: string,
+        config: unknown,
+        totals?: { force_taxes: boolean },
+      ) => Promise<CartEntity>;
+    }
+  ).retrieveWithTotals(cartId, read.config, read.totals);
+  if (read.availability) {
+    await (
+      req.scope.resolve("productVariantInventoryService") as {
+        setVariantAvailability: (variants: unknown[], channel?: unknown) => Promise<void>;
+      }
+    ).setVariantAvailability(
+      (cart.items ?? []).map((item) => item.variant),
+      (cart as { sales_channel_id?: string }).sales_channel_id,
+    );
+  }
+  return cleanResponseData(cart, []);
+}
+
+/** Settles the cart behind the response; returns the error to answer instead, if any. */
+async function settleResponse(
   req: MedusaRequest,
-  manager: Manager,
   cartId: string,
   body: unknown,
-): Promise<unknown> {
-  return hydrateCartWithShippingExtraResponse(req, manager, cartId, body, true);
+  settle: SettleCart,
+): Promise<MedusaError | null> {
+  const { cart, isDraftOrder } = extractCartFromBody(body);
+  if (!cart || isDraftOrder || cart.type === "draft_order") return null;
+
+  const id = cart.id || cartId;
+  const settled = await settle(id);
+  // A closed cart has an order: its prices are the order's.
+  if (settled.closed) return null;
+
+  const error = await syncPaymentWithCart(req, id);
+  // The cart is saved either way: the next read must not see a stale one.
+  await invalidateCartCache(req, id);
+  if (error) return error;
+
+  // Always answer what is persisted: Medusa stored its own body (also for the
+  // replay of an idempotency key) BEFORE this settle ran.
+  const record = body as Record<string, unknown>;
+  record.cart = await readCartResponse(req, id);
+  if ("data" in record) record.data = record.cart;
+
+  const answer = record.cart as CartEntity;
+  const taxService = resolveSpanishTaxService(req);
+  const taxContext = taxService ? getTaxContext(answer, taxService) : null;
+  if (taxContext) await presentCartForTaxZone(req, answer, taxContext);
+  return null;
 }

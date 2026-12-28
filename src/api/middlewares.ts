@@ -3,15 +3,16 @@ import { json, raw } from "body-parser";
 import cors from "cors";
 import { parseCorsOrigins } from "medusa-core-utils";
 import {
-  adjustCartShippingExtraOnGet,
   adjustCartShippingExtraOnPost,
   adjustCartPricingOnGet,
   adjustCartPricingOnPost,
   persistCartPricingOnComplete,
 } from "./middlewares/cart-pricing";
+import { blockEconomicChangeAfterPayment } from "./middlewares/cart-confirmed-payment-guard";
 import { applyDraftOrderSurchargeOnCreate } from "./middlewares/draft-order-surcharge-on-create";
 import { handleDraftOrderLineItemCreation } from "./middlewares/draft-order-line-item-create";
 import { handleDraftOrderLineItemMutation } from "./middlewares/draft-order-line-item-override";
+import { discardReservedShippingMethodData } from "./middlewares/sanitize-shipping-method-data";
 import { requireNifCifOnPaymentSession } from "./middlewares/nif-cif-on-payment-session";
 import {
   extendProductVariantPatchPayload,
@@ -68,17 +69,37 @@ export const config: MiddlewaresConfig = {
       method: "PATCH",
       middlewares: [extendProductVariantPatchPayload],
     },
+    // The surcharge keys of the shipping method data are server-owned
+    // (custom middlewares run before Medusa's body parsing: parse it here)
+    {
+      matcher: "/store/carts/:id/shipping-methods",
+      method: "POST",
+      middlewares: [json(), discardReservedShippingMethodData],
+    },
+    // After the customer's payment is confirmed, no change may alter what is owed.
+    // Custom middlewares run before Medusa's own body parsing: this one needs the body.
+    {
+      matcher: "/store/carts/*",
+      method: ["POST", "PATCH", "DELETE"],
+      middlewares: [json(), blockEconomicChangeAfterPayment],
+    },
     // Middleware para ajustar precios en GET /store/carts/*
     {
       matcher: "/store/carts/*",
       method: "GET",
-      middlewares: [adjustCartPricingOnGet, adjustCartShippingExtraOnGet],
+      middlewares: [adjustCartPricingOnGet],
     },
     // Middleware para ajustar precios en POST/PATCH /store/carts/* (solo en respuesta)
     {
       matcher: "/store/carts/*",
       method: ["POST", "PATCH"],
       middlewares: [adjustCartShippingExtraOnPost, adjustCartPricingOnPost],
+    },
+    // DELETE mutations (e.g. removing a discount code) also return the cart
+    {
+      matcher: "/store/carts/*",
+      method: "DELETE",
+      middlewares: [adjustCartShippingExtraOnPost],
     },
     // Middleware para persistir precios antes de completar la orden
     {

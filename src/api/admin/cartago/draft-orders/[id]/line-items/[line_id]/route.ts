@@ -8,6 +8,11 @@ import { cleanResponseData } from "@medusajs/medusa/dist/utils/clean-response-da
 import DraftOrderPricingService from "../../../../../../../services/draft-order-pricing";
 import ShippingSurchargeService from "../../../../../../../services/shipping-surcharge";
 import { applyExplicitLineItemPrice } from "../../../../../../middlewares/cart-pricing-helpers";
+import { saveCartKeepingPaymentSessions } from "../../../../../../middlewares/cart-persistence";
+import {
+  getCatalogPrice,
+  isCatalogNetPrice,
+} from "../../../../../../middlewares/catalog-gross-price";
 
 type DraftShippingSnapshot = {
   id: string;
@@ -76,6 +81,7 @@ async function retrieveDraftOrder(
       "cart",
       "cart.items",
       "cart.items.tax_lines",
+      "cart.shipping_address",
       "cart.shipping_methods",
       "cart.shipping_methods.tax_lines",
       "cart.discounts",
@@ -175,6 +181,31 @@ async function reloadDraftOrder(
   return cleanResponseData(draftOrder, []);
 }
 
+/**
+ * True when a tax-inclusive catalog line is edited with the tax-exclusive form
+ * of its own catalog price (the value the admin UI sends for catalog variants).
+ */
+async function isCatalogNetPriceResend(
+  req: MedusaRequest,
+  manager: any,
+  lineItem: any,
+  regionId: string,
+  unitPrice: number,
+  taxExempt: boolean,
+): Promise<boolean> {
+  if (!lineItem.variant_id || lineItem.includes_tax !== true) return false;
+  if (taxExempt) return false;
+
+  const pricingService = (req.scope.resolve("pricingService") as any)
+    .withTransaction(manager);
+  const catalog = await getCatalogPrice(
+    pricingService,
+    lineItem.variant_id,
+    regionId,
+  );
+  return isCatalogNetPrice(unitPrice, catalog);
+}
+
 async function mutateLineItem(
   req: MedusaRequest,
   operation: "update" | "remove",
@@ -225,6 +256,24 @@ async function mutateLineItem(
       } else {
         update.region_id = draftOrder.cart.region_id;
         if (lineItem.variant_id) update.variant_id = lineItem.variant_id;
+        if (
+          typeof update.unit_price === "number" &&
+          (await isCatalogNetPriceResend(
+            req,
+            transactionManager,
+            lineItem,
+            draftOrder.cart.region_id,
+            update.unit_price,
+            spanishTaxService.isTaxExemptAddress(
+              draftOrder.cart.shipping_address?.country_code ?? "",
+              draftOrder.cart.shipping_address?.postal_code,
+            ),
+          ))
+        ) {
+          // The line already holds the catalog price (gross, tax included).
+          // Re-sending its tax-exclusive form must not overwrite it.
+          delete update.unit_price;
+        }
         if (typeof update.unit_price === "number") {
           const canonicalItem = {
             ...lineItem,
@@ -286,7 +335,7 @@ async function mutateLineItem(
     if (cart.shipping_methods?.length) {
       await shippingMethodRepository.save(cart.shipping_methods);
     }
-    await cartRepository.save(cart);
+    await saveCartKeepingPaymentSessions(transactionManager, cart);
 
     return reloadDraftOrder(
       draftOrderService,

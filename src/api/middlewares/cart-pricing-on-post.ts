@@ -173,9 +173,9 @@ export async function adjustCartPricingOnPost(
           await import("./cart-pricing-db-update.js");
 
         if (shouldAwaitDbRestore) {
-          await adjustCartPricesInDb(manager2, cartId, taxContext);
+          await adjustCartPricesInDb(manager2, cartId, taxContext, req.scope);
         } else {
-          adjustCartPricesInDb(manager2, cartId, taxContext).catch((err) =>
+          adjustCartPricesInDb(manager2, cartId, taxContext, req.scope).catch((err) =>
             log(`DB sync error in POST for cart ${cartId}: ${err}`),
           );
         }

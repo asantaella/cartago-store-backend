@@ -51,7 +51,11 @@ function makeRequest(body: any = {}) {
     transaction: async (fn: any) => fn(manager),
     getRepository: jest.fn().mockImplementation((name: string) => {
       if (name === "Cart") return cartRepository;
-      return { create: jest.fn((items: any[]) => items), save: jest.fn() };
+      return {
+        create: jest.fn((items: any[]) => items),
+        find: jest.fn().mockResolvedValue([]),
+        save: jest.fn(),
+      };
     }),
   };
   const req: any = {
