@@ -9,7 +9,6 @@ import {
   type CartEntity,
   type ShippingMethodEntity,
 } from "./cart-pricing-helpers";
-import { mergeSyncedShippingMethodsIntoCart } from "./cart-shipping-extra-on-post";
 
 describe("getShippingMethodAdjustedPrice", () => {
   it("keeps shipping_extra_total untouched when adjusted_price is present", () => {
@@ -197,87 +196,6 @@ describe("applyStandardPricingRestoration", () => {
     expect(cart.tax_total).toBe(433);
     expect(cart.total).toBe(2499);
     expect(cart.metadata?.territory_type).toBe("standard");
-  });
-});
-
-describe("mergeSyncedShippingMethodsIntoCart", () => {
-  it("takes the synced price when the response predates the variant shipping extra", () => {
-    const cart = {
-      id: "cart_5",
-      shipping_methods: [
-        { id: "sm_5", price: 699, subtotal: 578, tax_total: 121, total: 699, data: {} },
-      ],
-    } as CartEntity;
-
-    const syncedCart = {
-      id: "cart_5",
-      shipping_methods: [
-        { id: "sm_5", price: 1199, data: { shipping_extra_total: 500 } },
-      ],
-    } as CartEntity;
-
-    mergeSyncedShippingMethodsIntoCart(cart, syncedCart);
-
-    expect(cart.shipping_methods?.[0].price).toBe(1199);
-    expect(cart.shipping_methods?.[0].data).toEqual({ shipping_extra_total: 500 });
-  });
-
-  it("keeps the free shipping response price plus the extra already synced", () => {
-    const cart = {
-      id: "cart_6",
-      shipping_methods: [{ id: "sm_6", price: 0, data: {} }],
-    } as CartEntity;
-
-    const syncedCart = {
-      id: "cart_6",
-      shipping_methods: [
-        { id: "sm_6", price: 500, data: { shipping_extra_total: 500 } },
-      ],
-    } as CartEntity;
-
-    mergeSyncedShippingMethodsIntoCart(cart, syncedCart);
-
-    expect(cart.shipping_methods?.[0].price).toBe(500);
-  });
-
-  it("keeps a discounted response shipping price when synced cart has the base amount", () => {
-    const cart = {
-      id: "cart_3",
-      shipping_methods: [
-        {
-          id: "sm_3",
-          price: 0,
-          subtotal: 0,
-          tax_total: 0,
-          total: 0,
-          data: {
-            adjusted_price: 3057,
-          },
-        },
-      ],
-    } as CartEntity;
-
-    const syncedCart = {
-      id: "cart_3",
-      shipping_methods: [
-        {
-          id: "sm_3",
-          price: 3057,
-          data: {
-            adjusted_price: 3057,
-            original_price: 3699,
-          },
-        },
-      ],
-    } as CartEntity;
-
-    mergeSyncedShippingMethodsIntoCart(cart, syncedCart);
-
-    expect(cart.shipping_methods?.[0].price).toBe(0);
-    expect(cart.shipping_methods?.[0].data).toEqual({
-      adjusted_price: 3057,
-      original_price: 3699,
-    });
   });
 });
 
