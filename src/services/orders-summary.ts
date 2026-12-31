@@ -105,7 +105,7 @@ class OrdersSummaryService extends TransactionBaseService {
       second: "2-digit",
     });
 
-    // madridStr is like "2026-05-09, 14:00:00"
+    // madridStr is like "2027-05-09, 14:00:00"
     const timePart = madridStr.replace(",", "").trim().split(/\s+/)[1];
     const [h, m, s] = timePart.split(":").map(Number);
     const madridHour = h + m / 60 + s / 3600;
